@@ -21,6 +21,7 @@ const DEMO_PLANS = [
   { id: 'home', name: 'Demo · Apartment' },
   { id: 'studio', name: 'Demo · Studio' },
   { id: 'house', name: 'Demo · House on two floors' },
+  { id: '142-apartment', name: '142户型 · 三室两卫' },
 ];
 const STAGE_INSETS = [62, 50]; // header above, panel overlap below
 
