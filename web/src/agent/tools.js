@@ -206,7 +206,14 @@ export function createAgent({ store, config, raw, render, onAction }) {
     const key = norm(args.scene ?? '');
     const scene = config.scenes.find((s) => s.id === args.scene || norm(s.name) === key);
     if (!scene) fail(`No scene "${args.scene}". Scenes: ${config.scenes.map((s) => `${s.name} [${s.id}]`).join(', ') || 'none'}.`);
-    store.applyScene(scene.id);
+    // house3d: a scene can be for one room only
+    let room = null;
+    if (args.room) {
+      const r = config.rooms.find((x) => x.id === args.room || norm(x.name) === norm(args.room));
+      if (!r) fail(`No room "${args.room}". Rooms: ${config.rooms.map((x) => `${x.name} [${x.id}]`).join(', ')}.`);
+      room = r.id;
+    }
+    store.applyScene(scene.id, { room });
     return scene;
   }
 
@@ -309,8 +316,10 @@ export function createAgent({ store, config, raw, render, onAction }) {
     {
       name: 'activate_scene', group: 'control',
       title: 'Activate a scene',
-      description: 'Set every light and air conditioner the way a scene says ("Cozy", "Movie", "Night"…). See get_home for the list.',
-      inputSchema: { type: 'object', required: ['scene'], properties: { scene: { type: 'string', description: 'Scene id or name' } } },
+      description: 'Set every light and air conditioner the way a scene says ("Cozy", "Movie", "Night"…), in the whole home or in one room. '
+        + 'A "Close out" scene turns off everything safe to turn off (TVs included; not fridges, chargers or the thermostat). See get_home for the list.',
+      inputSchema: { type: 'object', required: ['scene'], properties: { scene: { type: 'string', description: 'Scene id or name' },
+        room: { type: 'string', description: 'Room id or name: only that room (default: the whole home)' } } },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       run(args) {
         const scene = activateScene(args);

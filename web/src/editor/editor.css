@@ -73,7 +73,10 @@ html.mode-editor, html.mode-editor body { user-select: none; }
 }
 .row:hover { background: var(--glass); color: var(--text); }
 .row.active { background: rgba(70, 130, 255, 0.24); color: #fff; }
-.row-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 550; text-transform: capitalize; }
+.row-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 550; }
+/* house3d: only the first letter goes up (a type such as "door" or "sofa"); capitalize made the user's own names
+   "Bedroom (West)", "Walk-In Closet" here while the dashboard and the plan say "Bedroom (west)" */
+.row-name::first-letter, .insp-head h2::first-letter { text-transform: uppercase; }
 .row-sub { flex: none; max-width: 46%; font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row.active .row-sub { color: rgba(255, 255, 255, 0.6); }
 .row .linked { color: #6ee7a0; display: grid; }
@@ -230,7 +233,7 @@ dl.keys dd { margin: 0; color: var(--muted); }
 .chip:hover { color: var(--text); }
 
 .inspector { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px 24px; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.14) transparent; user-select: text; -webkit-user-select: text; }
-.insp-head h2 { margin: 0; font-size: 16px; font-weight: 650; text-transform: capitalize; }
+.insp-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
 .insp-head span { display: block; margin-top: 2px; font-size: 11.5px; color: var(--faint); }
 .block { margin-top: 18px; }
 .block h3, .devices-list h3 { margin: 0 0 8px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--faint); }
@@ -592,3 +595,17 @@ html.ios.mode-editor body { background: var(--bg); }
 .p-rot-stem { stroke: #6aa6ff; stroke-width: 1.5px; vector-effect: non-scaling-stroke; stroke-dasharray: 4 3; pointer-events: none; }
 .p-handle.rot { fill: #fff; stroke: #6aa6ff; stroke-width: 2.5px; }
 .p-handle.rot, .grab.rot { cursor: grab; }
+
+/* house3d: number fields: no system arrows (grey, uncolourable); a pair in the theme's blue instead */
+.field input[type='number'] { -moz-appearance: textfield; appearance: textfield; padding-right: 26px; }
+.field input[type='number']::-webkit-inner-spin-button, .field input[type='number']::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.field.has-step .num-wrap input { display: block; }
+.num-wrap { position: relative; display: block; }
+.num-step { position: absolute; right: 4px; top: 0; bottom: 0; width: 18px; display: flex; flex-direction: column; justify-content: center; }
+.num-step button { flex: none; height: 13px; display: grid; place-items: center; padding: 0; border: 0; background: none; cursor: pointer;
+  color: rgba(169, 203, 255, 0.6); transition: color 140ms; }
+.num-step button:hover { color: #fff; }
+.num-step button:active { color: #8fbcff; }
+.editor.phone .num-step { width: 24px; }
+.editor.phone .num-step button { height: 18px; }
+.editor.phone .field input[type='number'] { padding-right: 34px; }

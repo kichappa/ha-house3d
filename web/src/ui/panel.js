@@ -7,11 +7,12 @@ import { lightColor } from '../three/lights.js';
 import { MODE_COLORS } from '../three/ac.js';
 import { AC_SWINGS } from '../store.js';
 import { haptic, isPhone } from '../bridge.js';
-import { isLinked } from '../config.js';
-import { entityState, mediaCall, serviceCall, deviceModel, getHass } from '../ha.js';
+import { isLinked, loadRawConfig } from '../config.js';
+import { entityState, mediaCall, serviceCall, deviceModel, getHass, saveStoredPlan } from '../ha.js';
 import { shortLeft, longLeft, spoken } from '../timers.js';
 import { kioskWanted } from '../kiosk.js';
 import { layoutPin, setLayoutPin, gfx, setGfx, resetGfx, GFX_PRESETS, gfxCustomised, applyUiPrefs } from '../prefs.js';
+import { createAvUi } from './av-ui.js';
 import { QUALITY } from '../three/quality.js';
 
 const MODE_LABEL = { cool: 'Cool', heat: 'Heat', dry: 'Dry', fan: 'Fan', auto: 'Auto' };
@@ -60,7 +61,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     const critical = g.members.filter((m) => store.lightCfg.get(m)?.critical);
     if (!critical.length) { groupHooks.toggle(g, on); return; }
     for (const m of g.members) if (!critical.includes(m)) store.setLight(m, { on });
-    toast(`${g.name}: left ${critical.map((m) => store.lightCfg.get(m).name).join(', ')} as it is (critical)`);
+    toast(`${g.name}: left ${critical.map((m) => store.lightCfg.get(m).name).join(', ')} as it is (critical)`, null, 'info'); // house3d: news, not an error
   }
   let sheetTimer = 0;
   const isMedia = (cfg) => (cfg?.link?.id || '').startsWith('media_player.');
@@ -96,17 +97,22 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
   const panel = h('section.panel',
     scenes, groupsRow, rooms,
     h('div.list-head', listTitle,
-      h('button.pill', { onclick: () => bulk(true) }, 'All on'),
-      h('button.pill', { onclick: () => bulk(false) }, 'All off')),
+      // house3d: Arrange: the tiles' order and width (Done / Cancel replace these while it is on)
+      h('button.pill.arr-off', { onclick: () => bulk(true) }, 'All on'),
+      h('button.pill.arr-off', { onclick: () => bulk(false) }, 'All off'),
+      h('button.round.arr-off.arrange-btn', { 'aria-label': 'Arrange tiles', title: 'Arrange: order and width of the tiles', onclick: () => startArrange() }, icon('arrange', 15, 2.2)),
+      h('button.pill.arr-on', { onclick: () => endArrange(false) }, 'Cancel'),
+      h('button.pill.primary.arr-on', { onclick: () => endArrange(true) }, 'Done')),
     h('div.devices', grid));
   const sheet = h('section.sheet.hidden');
   sheet.inert = true;
   const toastEl = h('div.panel-toast');
   // house3d: a function of its own (it was only a method of the returned panel, so the panel's own
   // toast(...) calls - media errors, "critical", the timer and Display notices - threw instead)
-  function toast(text, ai = null) {
+  function toast(text, ai = null, kind = null) {
     toastEl.replaceChildren(...(ai ? [h('span.toast-ai', icon('sparkles', 13, 2.2), ai), h('span', text)] : [text]));
     toastEl.classList.toggle('ai', Boolean(ai));
+    toastEl.classList.toggle('info', kind === 'info'); // house3d: news, not an error
     toastEl.classList.add('show');
     clearTimeout(toastEl.timer);
     toastEl.timer = setTimeout(() => toastEl.classList.remove('show'), 3200);
@@ -143,13 +149,35 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
 
   /* ---------- scenes ---------- */
 
+  // house3d: with a room picked, a scene is for that room only (the whole home with "All").
+  const scope = () => (ui.room === 'all' ? null : ui.room);
   const sceneButtons = new Map();
   for (const s of config.scenes) {
-    const b = h('button.scene', { onclick: () => { haptic('medium'); store.applyScene(s.id); } }, icon(s.icon, 19), s.name);
+    const b = h('button.scene', { onclick: () => { haptic('medium'); if (s.closeOut) closeOut(s); else store.applyScene(s.id, { room: scope() }); } }, icon(s.icon, 19), s.name);
     sceneButtons.set(s.id, b);
     scenes.append(b);
   }
   if (!config.scenes.length) scenes.style.display = 'none';
+
+  // house3d: Close out asks first, naming what is on now that it would switch off.
+  function closeOut(s) {
+    const room = scope();
+    const t = store.closeOutTargets(room);
+    const names = [...t.systems.filter((id) => state.systems[id]?.on).map((id) => av.systemsById.get(id).name),
+      ...t.lights.filter((id) => state.lights[id]?.on).map((id) => store.lightCfg.get(id).name),
+      ...t.acs.filter((id) => state.acs[id]?.on).map((id) => store.acCfg.get(id).name)];
+    const where = room ? roomName.get(room) : 'the whole home';
+    if (!names.length) { toast(`Everything in ${where} that ${s.name} turns off is already off`, null, 'info'); store.applyScene(s.id, { room }); return; }
+    confirmEl.replaceChildren(h('div.confirm-box',
+      h('div.confirm-title', `${s.name} ${where}?`),
+      h('div.confirm-detail', `Turns off ${names.join(', ')}. Leaves critical things, chargers, the fridge and the thermostat alone.`),
+      h('div.confirm-actions',
+        h('button.pill', { onclick: () => confirmEl.classList.add('hidden') }, 'Cancel'),
+        h('button.pill.primary', { onclick: () => { confirmEl.classList.add('hidden'); haptic('medium'); store.applyScene(s.id, { room }); } }, s.name))));
+    confirmEl.classList.remove('hidden');
+    const opened = performance.now();
+    confirmEl.onclick = (e) => { if (e.target === confirmEl && performance.now() - opened > 450) confirmEl.classList.add('hidden'); };
+  }
 
   /* ---------- rooms ---------- */
 
@@ -183,6 +211,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     update();
     roomButtons.get(id).b.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
     onFocus(id === 'all' ? null : { kind: 'room', id });
+    saveNav();
   }
 
   // The model shows another floor; a room on a different one is let go.
@@ -197,6 +226,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     ui.level = id;
     if (multiLevel && ui.room === 'all') layoutTiles();
     update();
+    saveNav();
   }
 
   function inScope(cfg) {
@@ -264,7 +294,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
       if (ev.target.closest('.tile-more') || ev.button !== 0) return;
       el.setPointerCapture(ev.pointerId);
       const s = state.lights[cfg.id];
-      gesture = { x: ev.clientX, y: ev.clientY, start: s.on ? s.brightness : 0, moved: false, step: null };
+      gesture = { x: ev.clientX, y: ev.clientY, start: s.on ? s.brightness : 0, moved: false, step: null, at: performance.now() };
       el.classList.add('pressed');
       if (isPhone && hasSheet()) {
         gesture.hold = setTimeout(() => {
@@ -279,7 +309,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     el.addEventListener('pointermove', (ev) => {
       if (!gesture) return;
       const dx = ev.clientX - gesture.x;
-      if (Math.hypot(dx, ev.clientY - gesture.y) > 8) clearTimeout(gesture.hold);
+      if (Math.hypot(dx, ev.clientY - gesture.y) > 8) { clearTimeout(gesture.hold); gesture.far = true; }
       // A mostly vertical move is the list being scrolled, not a dim.
       if (!gesture.moved && dimmable && Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(ev.clientY - gesture.y)) {
         gesture.moved = true;
@@ -295,10 +325,14 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     const finish = (ev) => {
       if (!gesture) return;
       const tapped = !gesture.moved && ev.type === 'pointerup';
+      // house3d: a busy 3D view can deliver the release before the hold timer runs (the TV tile has the
+      // same guard): a press held long enough, without moving, still opens the sheet instead of switching
+      const held = tapped && isPhone && hasSheet() && !gesture.far && performance.now() - gesture.at >= 420;
       clearTimeout(gesture.hold);
       gesture = null;
       el.classList.remove('pressed', 'dragging');
-      if (tapped) toggleLight(cfg.id);
+      if (held) { haptic('medium'); openSheet({ kind: 'light', id: cfg.id }); }
+      else if (tapped) toggleLight(cfg.id);
     };
     el.addEventListener('pointerup', finish);
     el.addEventListener('pointercancel', finish);
@@ -371,10 +405,20 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
   // A dumb device gets a tile only when a smart plate (switch / plug) powers it; rear speakers
   // that follow the soundbar do not need a tile of their own.
   const switchable = (l) => (l.plate ? linkedIds.has(l.id) : l.dumb ? linkedIds.has(l.poweredBy) && plateIds.has(l.poweredBy) : true);
-  for (const cfg of config.lights) if (switchable(cfg)) tiles.set(cfg.id, lightTile(cfg));
+  // house3d: a TV system is one tile; the TV, soundbar and speakers in it have none of their own.
+  const av = createAvUi({ store, config, toast, info: (t) => toast(t, null, 'info'), createSlider, DIM_GRADIENT, openSheet: (t) => openSheet(t), closeSheet: () => closeSheet(), menuPicker: (a, f) => menuPicker(a, f),
+    mediaSheet: (id, opts) => mediaSheet(id, opts), roomName, confirmEl, toggleLight: (id) => toggleLight(id) });
+  store.onCloseOut = (ids) => av.closeOut(ids);
+  // house3d: Movie (a scene with followTv) turns on "follow the TV picture" for the lights that have that switch
+  store.onFollow = (cfgs) => { for (const c of cfgs) serviceCall('input_boolean', 'turn_on', {}, c.follow).catch((e) => toast(`${c.name}: ${e.message || e}`)); };
+  for (const sys of config.systems || []) {
+    tiles.set(`system:${sys.id}`, av.tile(sys, { isPhone, roomLabel: () => (ui.room === 'all' && !isPhone ? roomName.get(sys.room) : '') }));
+  }
+  for (const cfg of config.lights) if (switchable(cfg) && !av.systemOf.has(cfg.id) && !av.lightOf.has(cfg.id)) tiles.set(cfg.id, lightTile(cfg));
 
-  function toggleLight(id) {
-    const cfg = store.lightCfg.get(id);
+  // house3d: `name`: what the sheet asking calls it (a TV system's name for its soundbar), so the question matches
+  function toggleLight(id, name = null) {
+    const cfg = name ? { ...store.lightCfg.get(id), name } : store.lightCfg.get(id);
     confirmPower(cfg, !state.lights[id].on, () => {
       haptic('light');
       world?.lights.get(id)?.bump();
@@ -414,8 +458,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
         const devices = [...tiles.values()].filter((t) => t.cfg.room === room.id);
         if (!devices.length) continue;
         if (ui.room === 'all') nodes.push(h('div.group-label', room.name));
-        devices.filter((t) => t.kind === 'ac').forEach(add);
-        devices.filter((t) => t.kind === 'light').forEach(add);
+        ordered(room.id, devices).forEach(add);
       }
       if (multiLevel && ui.room === 'all' && nodes.length > before) nodes.splice(before, 0, h('div.level-label', level.name));
     }
@@ -424,7 +467,77 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
       nodes.push(h('div.grid-hint', 'Touch and hold a light for brightness and colour'));
     }
     grid.replaceChildren(...nodes);
-    grid.parentElement.scrollTop = 0;
+    if (!arranging) grid.parentElement.scrollTop = 0;
+  }
+
+  /* ---------- house3d: Arrange: the tiles' order (per room) and width, kept in the plan ---------- */
+
+  let arranging = null; // the arrangement being edited, or null
+  const tileKey = (t) => (t.kind === 'system' ? `system:${t.cfg.id}` : t.cfg.id);
+  const layoutNow = () => arranging || config.tiles || { order: {}, width: {} };
+  const defaultWidth = (t) => (t.kind === 'ac' ? 'full' : 'half');
+  const widthOf = (t) => layoutNow().width?.[tileKey(t)] || defaultWidth(t);
+  /** A room's tiles in their saved order; ones not in it keep the usual order (TV, AC, lights) after them. */
+  function ordered(roomId, devices) {
+    const base = [...devices.filter((t) => t.kind === 'system'), ...devices.filter((t) => t.kind === 'ac'), ...devices.filter((t) => t.kind === 'light')];
+    const order = layoutNow().order?.[roomId];
+    const out = order ? base.slice().sort((a, b) => {
+      const ia = order.indexOf(tileKey(a)), ib = order.indexOf(tileKey(b));
+      return (ia < 0 ? 1e6 + base.indexOf(a) : ia) - (ib < 0 ? 1e6 + base.indexOf(b) : ib);
+    }) : base;
+    for (const t of out) {
+      t.el.classList.toggle('wide', widthOf(t) === 'full');
+      t.el.classList.toggle('narrow', widthOf(t) === 'half');
+      t.el.querySelector(':scope > .arrange')?.remove();
+      if (arranging) t.el.append(arrangeBar(t, roomId, out));
+    }
+    return out;
+  }
+  function arrangeBar(t, roomId, list) {
+    const keys = list.map(tileKey);
+    const i = keys.indexOf(tileKey(t));
+    const move = (d) => {
+      const j = i + d;
+      if (j < 0 || j >= keys.length) return;
+      [keys[i], keys[j]] = [keys[j], keys[i]];
+      arranging.order[roomId] = keys;
+      haptic('tick');
+      layoutTiles();
+    };
+    const setW = (w) => { arranging.width[tileKey(t)] = w; haptic('tick'); layoutTiles(); };
+    const w = widthOf(t);
+    const stop = (e) => e.stopPropagation(); // the tile under it must not switch
+    return h('div.arrange', { onpointerdown: stop, onpointerup: stop, onclick: stop },
+      h('div.arr-name', t.cfg.name),
+      h('div.arr-row',
+        h('button.round', { 'aria-label': 'Earlier', disabled: i === 0, onclick: () => move(-1) }, icon('back', 14, 2.4)),
+        h('div.arr-seg', h(`button${w === 'half' ? '.on' : ''}`, { onclick: () => setW('half') }, 'Half'), h(`button${w === 'full' ? '.on' : ''}`, { onclick: () => setW('full') }, 'Full')),
+        h('button.round', { 'aria-label': 'Later', disabled: i === keys.length - 1, onclick: () => move(1) }, icon('next', 14, 2.4))));
+  }
+  // while arranging, a press on a tile moves nothing and switches nothing
+  for (const type of ['pointerdown', 'pointerup', 'click']) {
+    grid.addEventListener(type, (e) => { if (arranging && !e.target.closest('.arrange')) { e.stopPropagation(); e.preventDefault(); } }, true);
+  }
+  function startArrange() {
+    if (!getHass()?.user?.is_admin) { toast('Only a Home Assistant admin can arrange the tiles', null, 'info'); return; }
+    arranging = structuredClone(config.tiles || { order: {}, width: {} });
+    card.classList.add('arranging');
+    layoutTiles();
+  }
+  async function endArrange(save) {
+    const next = arranging;
+    arranging = null;
+    card.classList.remove('arranging');
+    if (save && next) {
+      try {
+        const raw = structuredClone(await loadRawConfig()); // the plan as saved now: only the arrangement changes
+        raw.tiles = next;
+        await saveStoredPlan(raw);
+        config.tiles = next;
+        toast('Arrangement saved', null, 'info');
+      } catch (e) { toast(`Arrangement: ${e.message || e}`); }
+    }
+    layoutTiles();
   }
 
   /* ---------- sheets ---------- */
@@ -435,19 +548,26 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     ui.sheet = target;
     if (target.kind === 'group') groupHooks?.show(groupsById.get(target.id), true);
     sheetView = target.kind === 'display' ? displaySheet() : target.kind === 'ac' ? acSheet(target.id) : target.kind === 'group' ? groupSheet(target.id)
-      : isMedia(store.lightCfg.get(target.id)) ? mediaSheet(target.id) : lightSheet(target.id);
+      : target.kind === 'system' ? av.systemSheet(target.id) : target.kind === 'avsetup' ? av.setupSheet(target.id) // house3d
+      : isMedia(store.lightCfg.get(target.id)) ? mediaSheet(target.id, { name: target.name }) : lightSheet(target.id);
     // a media player's volume, track and source change without the store knowing: refresh while open
     clearInterval(sheetTimer);
     if (sheetView.live) sheetTimer = setInterval(() => sheetView?.update(), 1000);
-    sheet.replaceChildren(...sheetView.nodes);
+    sheet.replaceChildren(...sheetView.nodes.filter(Boolean)); // house3d: an optional part that is not there is null, not the text "null"
+    sheet.scrollTop = 0; // house3d: a sheet opened from a scrolled one starts at its top
     panel.classList.add('hidden');
     sheet.classList.remove('hidden');
     panel.inert = true;
     sheet.inert = false;
     card.classList.add('detail');
     hideTooltip();
-    if (target.kind !== 'display') onFocus(target.kind === 'ac' ? target : { kind: 'room', id: store.lightCfg.get(target.kind === 'group' ? groupsById.get(target.id).members[0] : target.id).room });
+    if (target.kind === 'system' || target.kind === 'avsetup') {
+      const room = av.systemsById.get(target.id)?.room || (String(target.id).startsWith('new:') ? target.id.slice(4) : null);
+      if (room) onFocus({ kind: 'room', id: room });
+    }
+    else if (target.kind !== 'display') onFocus(target.kind === 'ac' ? target : { kind: 'room', id: store.lightCfg.get(target.kind === 'group' ? groupsById.get(target.id).members[0] : target.id).room });
     update();
+    saveNav();
   }
 
   function closeSheet() {
@@ -463,12 +583,73 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     card.classList.remove('detail');
     onFocus(ui.room === 'all' ? null : { kind: 'room', id: ui.room });
     update();
+    saveNav();
+    return true;
+  }
+
+  // house3d: where the person is (room, open sheet and the sheet it came from) is kept in this frame's address
+  // (#room=…&sheet=kind:id&back=kind:id&t=…) and in the tab's session storage: a refresh of the dashboard
+  // comes back to the same place, and so does a refresh of Home Assistant (which reloads the frame from its
+  // fixed address, without the #). A place older than HOME_IDLE gives way to this device's home room.
+  const NAV_KEY = 'house3d:nav';
+  const navOf = (t) => (t ? `${t.kind}:${t.id ?? ''}` : null);
+  const targetOf = (v) => { if (!v) return null; const i = v.indexOf(':'); return { kind: v.slice(0, i), id: v.slice(i + 1) || undefined }; };
+  let restoring = false;
+  // read now, while the panel is being built: going to the home room at start saves over it
+  const startNav = (() => { if (location.hash.length > 1) return location.hash.slice(1); try { return sessionStorage.getItem(NAV_KEY) || ''; } catch { return ''; } })();
+  function saveNav() {
+    if (restoring) return;
+    const q = new URLSearchParams();
+    if (ui.room !== 'all') q.set('room', ui.room);
+    if (ui.sheet) { q.set('sheet', navOf(ui.sheet)); if (ui.sheet.back) q.set('back', navOf(ui.sheet.back)); }
+    q.set('t', String(Math.round(Date.now() / 1000)));
+    const hash = q.toString();
+    try { sessionStorage.setItem(NAV_KEY, hash); } catch { /* private mode */ }
+    try { history.replaceState(history.state, '', `${location.pathname}${location.search}#${hash}`); } catch { /* sandboxed */ }
+  }
+  const validTarget = (t) => {
+    if (!t?.kind) return false;
+    if (t.kind === 'display') return true;
+    if (t.kind === 'light') return store.lightCfg.has(t.id);
+    if (t.kind === 'ac') return store.acCfg.has(t.id);
+    if (t.kind === 'group') return groupsById.has(t.id);
+    if (t.kind === 'system') return av.systemsById.has(t.id);
+    if (t.kind === 'avsetup') return av.systemsById.has(t.id) || String(t.id).startsWith('new:');
+    return false;
+  };
+  function restoreNav() {
+    const saved = startNav;
+    if (!saved) return;
+    const q = new URLSearchParams(saved);
+    const age = Date.now() / 1000 - Number(q.get('t') || 0);
+    if (homeRoom() && !(age < HOME_IDLE / 1000)) return; // stale: the home room it went to stays
+    restoring = true;
+    try {
+      const room = q.get('room') || 'all';
+      if (room !== ui.room && (room === 'all' || roomButtons.has(room))) selectRoom(room);
+      const sheetT = targetOf(q.get('sheet'));
+      if (validTarget(sheetT)) {
+        const back = targetOf(q.get('back'));
+        openSheet(validTarget(back) ? { ...sheetT, back } : sheetT);
+      }
+    } finally { restoring = false; }
+    saveNav();
+  }
+
+  // house3d: back goes where the sheet was opened from (a device opened from a TV system's sheet goes back to
+  // it, as the TV setup page did already); a sheet with changes of its own decides itself (sheetView.back:
+  // the TV setup page asks before dropping unsaved wiring). The back button, Escape and the edge swipe agree.
+  function goBack() {
+    if (!ui.sheet) return false;
+    if (sheetView?.back) sheetView.back();
+    else if (ui.sheet.back) openSheet(ui.sheet.back);
+    else closeSheet();
     return true;
   }
 
   function sheetHead(name, sub, powerBtn) {
     return h('div.sheet-head',
-      h('button.round', { 'aria-label': 'Back', onclick: closeSheet }, icon('back', 19, 2.2)),
+      h('button.round', { 'aria-label': 'Back', onclick: goBack }, icon('back', 19, 2.2)),
       h('div.sheet-title', h('div.sheet-name', name), sub),
       powerBtn);
   }
@@ -489,6 +670,35 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
         }
         num.textContent = value;
         shown = value;
+      },
+    };
+  }
+
+  // house3d: a dropdown drawn in the page (openMenu) instead of a native <select>: on the Android tablet a
+  // native select opens an OS picker that, left open while the app idles, came back with a huge HA logo
+  // clipped into every row. choices: [[value, label], ...]; set(choices, current) refreshes it.
+  function menuPicker(ariaLabel, onPick) {
+    let choices = [];
+    let cur = null;
+    const value = h('span.media-pick-value');
+    const el = h('button.media-select.media-pick', {
+      type: 'button', 'aria-label': ariaLabel,
+      onclick: (ev) => {
+        ev.preventDefault();
+        if (!choices.length) return;
+        el.classList.add('open');
+        openMenu(clip, el, choices.map(([v, label]) => ({
+          label, selected: v === cur, icon: v === cur ? icon('check', 16, 2.4) : null,
+          action: () => { haptic('light'); cur = v; value.textContent = label; onPick(v); },
+        })), { onClose: () => el.classList.remove('open') });
+      },
+    }, value, icon('down', 15, 2.2));
+    return {
+      el,
+      set(next, current) {
+        choices = next;
+        if (current != null) cur = current;
+        value.textContent = (choices.find(([v]) => v === cur) || [null, cur ?? ''])[1];
       },
     };
   }
@@ -583,7 +793,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     const apply = (patch) => {
       setGfx(patch);
       applyUiPrefs();
-      if (world?.setGraphics(patch)) toast('This one takes effect after a refresh (button below)');
+      if (world?.setGraphics(patch)) toast('This one takes effect after a refresh (button below)', null, 'info');
       view.update();
     };
     const pills = (options, get, set) => {
@@ -609,7 +819,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
       (v) => {
         const next = v === 'device' ? resetGfx() : setGfx(GFX_PRESETS[v]);
         applyUiPrefs();
-        if (world?.setGraphics({ ...next })) toast('This one takes effect after a refresh (button below)');
+        if (world?.setGraphics({ ...next })) toast('This one takes effect after a refresh (button below)', null, 'info');
         view.update();
       });
     const res = pills([[0.75, '0.75×'], [1, '1×'], [1.5, '1.5×'], [2, '2×']], () => gfx().pixelRatio, (v) => apply({ pixelRatio: v }));
@@ -758,9 +968,9 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
       if (choices.length <= 4) {
         targetRow.replaceChildren(h('div.disp-seg', ...choices.map(([e, name]) => h(`button.pill${e === cur ? '.on' : ''}`, { onclick: () => { haptic('tick'); pick(e); } }, name))));
       } else {
-        const sel = h('select.media-select', { 'aria-label': 'Light that follows', onchange: () => pick(sel.value) }, ...choices.map(([e, name]) => h('option', { value: e }, name)));
-        sel.value = cur;
-        targetRow.replaceChildren(sel);
+        const sel = menuPicker('Light that follows', (e) => pick(e));
+        sel.set(choices, cur);
+        targetRow.replaceChildren(sel.el);
       }
     };
     const choice = (eid, options) => {
@@ -810,43 +1020,95 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     };
   }
 
-  function mediaSheet(id) {
+  // house3d: a soundbar reports a new volume only at its next poll (the % showed the previous change until
+  // the one after it): ask Home Assistant to read it again just after a change.
+  const volRefresh = new Map();
+  function refreshSoon(eid) {
+    if (!eid) return;
+    for (const t of volRefresh.get(eid) || []) clearTimeout(t);
+    const go = () => serviceCall('homeassistant', 'update_entity', {}, eid).catch(() => {});
+    volRefresh.set(eid, [setTimeout(go, 700), setTimeout(go, 2600)]);
+  }
+
+  /** opts.volumeEntity (house3d, TV systems): where volume goes, the system's soundbar or receiver.
+   *  opts.name (house3d): the name it has in the TV system it was opened from (the device list uses the device's own name,
+   *  so its sheet does too, not the 3D item's "Soundbar"). */
+  function mediaSheet(id, opts = {}) {
     const cfg = store.lightCfg.get(id);
+    const title = opts.name || cfg.name;
     const entity = cfg.link.id;
     const st = () => entityState(entity);
-    const call = (service, data) => mediaCall(entity, service, data).catch((e) => toast(`${cfg.name}: ${e.message || e.code || e}`));
+    const call = (service, data) => {
+      if (service.startsWith('volume_')) refreshSoon(entity);
+      return mediaCall(entity, service, data).catch((e) => toast(`${title}: ${e.message || e.code || e}`));
+    };
     const sub = h('div.sheet-sub');
-    const powerBtn = h('button.round.power', { 'aria-label': 'Power', onclick: () => toggleLight(id) }, icon('power', 21, 2.2));
+    const powerBtn = h('button.round.power', { 'aria-label': 'Power', onclick: () => toggleLight(id, title) }, icon('power', 21, 2.2));
     const big = bigNumber('%');
-    const nodes = [sheetHead(cfg.name, sub, powerBtn), h('div.readout', big.el)];
+    const nodes = [sheetHead(title, sub, powerBtn), h('div.readout', big.el)];
     let pending = 0; // ignore Home Assistant's (older) volume for a moment after a drag
     const volume = createSlider({
       min: 0, max: 100, value: Math.round((st()?.attributes?.volume_level ?? 0) * 100), gradient: DIM_GRADIENT, detent: 5,
       onInput: (v) => { pending = Date.now(); big.set(v, false); clearTimeout(volume.t); volume.t = setTimeout(() => call('volume_set', { volume_level: v / 100 }), 150); },
     });
-    const mute = h('button.round', { 'aria-label': 'Mute', onclick: () => { haptic('tick'); call('volume_mute', { is_volume_muted: !st()?.attributes?.is_volume_muted }); } }, icon('speaker', 18));
-    const volRow = h('div.slider-row', mute, volume.el,
-      h('button.round', { 'aria-label': 'Louder', onclick: () => { haptic('tick'); call('volume_up'); } }, icon('plus', 18)));
+    // house3d: the mute key shows a speaker with waves / crossed out, like the remote's (it was a speaker box)
+    const mute = h('button.round', { 'aria-label': 'Mute', onclick: () => { haptic('tick'); call('volume_mute', { is_volume_muted: !st()?.attributes?.is_volume_muted }); } }, icon('volume', 18, 2));
+    // house3d: − / + show the new level at once (1 % a step); Home Assistant's reading follows (refreshSoon)
+    let shown = null;
+    const nudge = (n) => {
+      const cur = st()?.attributes?.volume_level;
+      if (cur == null) return;
+      const base = shown != null && Date.now() - pending < 2500 ? shown : cur;
+      shown = clamp(Math.round((base + n * 0.01) * 100) / 100, 0, 1);
+      pending = Date.now() + 400;
+      volume.set(Math.round(shown * 100));
+      big.set(Math.round(shown * 100), false);
+    };
+    // house3d: quieter and louder on either side of the slider (there was only a +); strokes as on the AC's −/+
+    const volRow = h('div.slider-row', mute,
+      h('button.round', { 'aria-label': 'Quieter', onclick: () => { haptic('tick'); nudge(-1); call('volume_down'); } }, icon('minus', 18, 2.2)),
+      volume.el,
+      h('button.round', { 'aria-label': 'Louder', onclick: () => { haptic('tick'); nudge(1); call('volume_up'); } }, icon('plus', 18, 2.2)));
     const transport = h('div.media-transport',
       h('button.round', { 'aria-label': 'Previous', onclick: () => call('media_previous_track') }, icon('skipBack', 18, 2.2)),
       h('button.round.play', { 'aria-label': 'Play or pause', onclick: () => { haptic('light'); call('media_play_pause'); } }, icon('play', 20, 2.2)),
       h('button.round', { 'aria-label': 'Next', onclick: () => call('media_next_track') }, icon('skipFwd', 18, 2.2)));
     const playBtn = transport.children[1];
-    const source = h('select.media-select', { onchange: () => call('select_source', { source: source.value }) });
-    const soundMode = h('select.media-select', { onchange: () => call('select_sound_mode', { sound_mode: soundMode.value }) });
-    const sourceRow = h('label.media-field', h('span', 'Input'), source);
-    const modeRow = h('label.media-field', h('span', 'Sound mode'), soundMode);
+    const source = menuPicker('Input', (v) => call('select_source', { source: v }));
+    const soundMode = menuPicker('Sound mode', (v) => call('select_sound_mode', { sound_mode: v }));
+    const sourceRow = h('div.media-field', h('span', 'Input'), source.el);
+    const modeRow = h('div.media-field', h('span', 'Sound mode'), soundMode.el);
     const now = h('div.sheet-note');
     // house3d: a TV remote: keys through a remote entity (Android TV Remote: DPAD_UP…), volume
     // through a script (e.g. the soundbar's CEC-over-ADB step script, steps: ±1). Arrows and volume
     // repeat while held.
     let remoteEl = null;
     let volEntity = null, vTrack = null, vPct = null, muteKey = null, remotePlay = null;
-    if (cfg.remote || cfg.volumeScript) {
+    if (cfg.remote || cfg.volumeScript || opts.volumeEntity) {
       const key = (k) => serviceCall('remote', 'send_command', { command: k }, cfg.remote).catch((e) => toast(`Remote: ${e.message || e.code || e}`));
-      const vol = (n) => (cfg.volumeScript
-        ? serviceCall('script', cfg.volumeScript.replace(/^script\./, ''), { steps: n })
-        : mediaCall(entity, n > 0 ? 'volume_up' : 'volume_down')).catch((e) => toast(`Volume: ${e.message || e.code || e}`));
+      // house3d: volume goes to the sound device: the TV system's soundbar or receiver when there is one,
+      // else this room's soundbar (with a volume script), else this player. A volume script is used only
+      // for the soundbar it was written for.
+      const roomBar = config.lights.find((l) => l.type === 'soundbar' && l.room === cfg.room && l.link?.service === 'homeassistant' && l.link.id.startsWith('media_player.'))?.link.id || null;
+      const useScript = Boolean(cfg.volumeScript) && (!opts.volumeEntity || opts.volumeEntity === roomBar);
+      volEntity = opts.volumeEntity || (cfg.volumeScript ? roomBar : entity);
+      // house3d: the level moves at once (a step is 1 %, as the soundbar counts); Home Assistant's own reading
+      // takes over once it has caught up (refreshSoon), so a press no longer waits seconds to show
+      let guess = null;
+      const vol = (n) => {
+        refreshSoon(volEntity);
+        const cur = entityState(volEntity)?.attributes?.volume_level;
+        if (vTrack && cur != null) {
+          const base = guess != null && Date.now() - pending < 2500 ? guess : cur;
+          guess = clamp(Math.round((base + n * 0.01) * 100) / 100, 0, 1);
+          pending = Date.now() + 400;
+          vTrack.style.setProperty('--v', String(guess));
+          vPct.textContent = `${Math.round(guess * 100)}%`;
+        }
+        return (useScript
+          ? serviceCall('script', cfg.volumeScript.replace(/^script\./, ''), { steps: n })
+          : mediaCall(volEntity, n > 0 ? 'volume_up' : 'volume_down')).catch((e) => toast(`Volume: ${e.message || e.code || e}`));
+      };
       const repeat = (label, ico, run, cls = '') => {
         let t = 0;
         const stop = () => { clearInterval(t); t = 0; };
@@ -861,9 +1123,6 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
       // house3d: shaped like a remote: a round D-pad with OK in the middle, the keys under it, and a
       // volume rocker beside it (+ on top, - at the bottom). With a volume script the level lives on
       // the soundbar in the same room: the rocker shows it, and dragging its track sets it there.
-      volEntity = cfg.volumeScript
-        ? config.lights.find((l) => l.type === 'soundbar' && l.room === cfg.room && l.link?.service === 'homeassistant' && l.link.id.startsWith('media_player.'))?.link.id || null
-        : entity;
       const volTarget = volEntity;
       vTrack = h('div.vol-track', h('i.vol-fill'));
       vPct = h('span.vol-pct', '');
@@ -871,6 +1130,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
         'aria-label': 'Mute', onclick: () => {
           if (!volTarget) return;
           haptic('tick');
+          refreshSoon(volTarget);
           mediaCall(volTarget, 'volume_mute', { is_volume_muted: !entityState(volTarget)?.attributes?.is_volume_muted }).catch((e) => toast(`Mute: ${e.message || e.code || e}`));
         },
       }, icon('volume', 20, 2));
@@ -887,6 +1147,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
         drag = null;
         const v = levelAt(ev);
         setLevel(v); haptic('tick');
+        refreshSoon(volTarget);
         mediaCall(volTarget, 'volume_set', { volume_level: Math.round(v * 100) / 100 }).catch((e) => toast(`Volume: ${e.message || e.code || e}`));
       };
       vTrack.addEventListener('pointerup', endDrag);
@@ -914,15 +1175,17 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     const tvColour = cfg.type === 'tv' ? tvColourSection(cfg) : null; // house3d
     const volLabel = h('div.field-label', h('span', 'Volume'));
     const playLabel = h('div.field-label', h('span', 'Playback'));
-    nodes.push(...(remoteEl ? [h('div.field-label', h('span', 'Remote')), remoteEl] : []), volLabel, volRow, playLabel, transport,
-      ...(tvColour ? [h('div.field-label', h('span', 'Backlight from the picture')), tvColour.el] : []), sourceRow, modeRow, now);
-    const fill = (sel, list, cur) => {
-      const key = JSON.stringify(list);
-      if (sel.dataset.key !== key) { sel.dataset.key = key; sel.replaceChildren(...list.map((x) => h('option', { value: x }, x))); }
-      if (cur != null && document.activeElement !== sel) sel.value = cur;
-    };
+    const remoteLabel = remoteEl ? h('div.field-label', h('span', cfg.remote ? 'Remote' : 'Volume')) : null;
+    const pictureLabel = tvColour ? h('div.field-label', h('span', 'Backlight from the picture')) : null;
+    nodes.push(remoteLabel, remoteEl, volLabel, volRow, playLabel, transport, pictureLabel, tvColour?.el, sourceRow, modeRow, now,
+      av?.startButton(cfg)); // house3d: TV systems (null parts are dropped when the sheet opens)
+    // house3d: the same nodes by section, for a TV system's panel that puts them in the order it is set to
+    const parts = { remote: [remoteLabel, remoteEl], volume: [nodes[1], volLabel, volRow], playback: [playLabel, transport],
+      picture: [pictureLabel, tvColour?.el], inputs: [sourceRow, modeRow], note: [now] };
+    const fill = (pick, list, cur) => pick.set(list.map((x) => [x, x]), cur);
     return {
       nodes,
+      parts,
       live: true,
       update() {
         const s = st();
@@ -939,6 +1202,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
         if (volSection && Date.now() - pending > 2500) { volume.set(Math.round(a.volume_level * 100)); big.set(Math.round(a.volume_level * 100), !on || a.is_volume_muted); }
         if (!volSection) big.set(on ? 100 : 0, !on);
         nodes[1].style.display = remoteEl ? 'none' : ''; // the big % readout: the rocker shows the level
+        if (mute.classList.contains('on') !== Boolean(a.is_volume_muted) || !mute.firstChild) mute.replaceChildren(icon(a.is_volume_muted ? 'muted' : 'volume', 18, 2));
         mute.classList.toggle('on', Boolean(a.is_volume_muted));
         const playing = s?.state === 'playing';
         playBtn.replaceChildren(icon(playing ? 'pause' : 'play', 20, 2.2));
@@ -955,10 +1219,15 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
           muteKey.classList.toggle('on', Boolean(vs.is_volume_muted));
         }
         sourceRow.style.display = Array.isArray(a.source_list) && a.source_list.length ? '' : 'none';
-        if (Array.isArray(a.source_list)) fill(source, a.source_list, a.source);
+        // house3d: inputs by what is plugged into them ("HDMI 2 · PS5", "Bluetooth"), from the TV setup's wiring
+        if (Array.isArray(a.source_list)) source.set(a.source_list.map((x) => [x, av.inputLabel(entity, x)]), a.source);
         modeRow.style.display = Array.isArray(a.sound_mode_list) && a.sound_mode_list.length ? '' : 'none';
         if (Array.isArray(a.sound_mode_list)) fill(soundMode, a.sound_mode_list, a.sound_mode);
-        now.textContent = s ? `${entity}${a.source ? ` · input ${a.source}` : ''}` : `${entity} is not in Home Assistant right now`;
+        // house3d: no raw entity id under a player that works (its input is in the Input picker); the id only
+        // where it helps, when Home Assistant does not have it
+        const note = !s ? `${entity} is not in Home Assistant right now` : a.source && !(a.source_list || []).length ? `Input: ${av.inputLabel(entity, a.source)}` : '';
+        now.textContent = note;
+        now.hidden = !note;
         tvColour?.update();
       },
     };
@@ -1049,9 +1318,11 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     const s = group ? group.s : () => state.lights[id];
     const set = group ? group.set : (patch) => store.setLight(id, patch);
     const caps = cfg.capabilities;
+    const dimmable = caps.includes('brightness');
     const sub = h('div.sheet-sub');
     const powerBtn = h('button.round.power', { 'aria-label': 'Power', onclick: () => (group ? group.toggle() : toggleLight(id)) }, icon('power', 21, 2.2));
-    const big = bigNumber('%');
+    // house3d: a plug, a fan or a charger reads On / Off, not "100 %" (that looked like a battery level)
+    const big = bigNumber(dimmable ? '%' : '');
     const nodes = [sheetHead(cfg.name, sub, powerBtn), h('div.readout', big.el)];
     const sliders = {};
 
@@ -1081,7 +1352,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     const followId = group ? null : followSwitchFor(cfg);
     if (followId) {
       followBtn = h('button.disp-toggle.follow', { onclick: () => { haptic('tick'); followBtn.classList.toggle('on'); serviceCall('input_boolean', 'toggle', {}, followId).catch((e) => toast(e.message || String(e))); } },
-        h('span.disp-knob'), h('span', h('b', cfg.followLabel || 'Follow the TV picture'), h('small', 'its colour comes from the top of the TV screen')));
+        h('span.disp-knob'), h('span', h('b', cfg.followLabel || 'Follow the TV picture'), h('small', cfg.followHint || 'its colour comes from the top of the TV screen')));
       nodes.push(followBtn);
     }
     const timerBox = group ? null : timerSection(id);
@@ -1095,8 +1366,14 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
       swatches = SWATCHES.map((c) => h('button.swatch', { 'aria-label': `Colour ${c}`, vars: { '--sw': c }, onclick: () => { haptic('light'); set({ on: true, color: c }); } }));
       nodes.push(h('div.field-label', h('span', 'Colour'), colorLabel), pad.el, h('div.swatches', swatches));
     } else {
-      nodes.push(h('div.sheet-note', icon(cfg.type, 20),
-        `${roomName.get(cfg.room)} · drag across a light tile to dim it, or ${isPhone ? 'tap' : 'click'} the lamp in the 3D view to toggle.`));
+      // house3d: the note fits the device: no "dim" for a plug, no tile for a group or for a lamp that has none
+      // (a TV's lamps live in its panel); the room is already in the line under the name
+      const act = isPhone ? 'Tap' : 'Click';
+      const how = group ? `${act} the group’s chip to switch all of it at once.`
+        : !tiles.has(id) ? `${act} it in the 3D view to switch it on or off.`
+          : dimmable ? `Drag across its tile to dim it; ${act.toLowerCase()} its tile or its 3D model to switch it on or off.`
+            : `${act} its tile or its 3D model to switch it on or off.`;
+      nodes.push(h('div.sheet-note', icon(cfg.type, 20), how));
     }
 
     return {
@@ -1108,8 +1385,9 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
         if (followBtn) followBtn.classList.toggle('on', entityState(followId)?.state === 'on');
         timerBox?.update();
         if (group) sub.replaceChildren(...group.sub());
-        else sub.replaceChildren(roomName.get(cfg.room), ' · ', h('b', l.on ? 'On' : 'Off'));
-        big.set(caps.includes('brightness') ? Math.round(l.brightness * 100) : l.on ? 100 : 0, !l.on);
+        // house3d: the tile's words where they say more than On (a bike "Charging", a ceiling fan "light only")
+        else sub.replaceChildren(roomName.get(cfg.room), ' · ', h('b', dimmable ? (l.on ? 'On' : 'Off') : lightStatus(cfg, l)));
+        big.set(dimmable ? Math.round(l.brightness * 100) : l.on ? 'On' : 'Off', !l.on);
         sliders.brightness?.set(Math.round(l.brightness * 100));
         sliders.temp?.set(l.temp);
         if (kelvinLabel) kelvinLabel.textContent = l.color ? '—' : `${l.temp} K`;
@@ -1187,10 +1465,18 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
       h('span.hs-count',
         h('span.live', { style: anyOn ? {} : { background: 'rgba(255,255,255,.25)', boxShadow: 'none' } }),
         h('b', onCount ? `${onCount} of ${lights.length}` : 'No')),
-      h('span.hs-label', `lights on${acsOn.length ? ` · AC ${acsOn[0].target}°` : ''}`));
+      // house3d: a thermostat is called one here too, as on its tile (it said "AC")
+      h('span.hs-label', `lights on${acsOn.length ? ` · ${config.acs.find((c) => state.acs[c.id] === acsOn[0])?.type === 'thermostat' ? 'Thermostat' : 'AC'} ${acsOn[0].target}°` : ''}`));
 
     screenBtn.hidden = !browserScreen(); // house3d
-    for (const [id, b] of sceneButtons) b.classList.toggle('active', store.sceneActive(id));
+    for (const [id, b] of sceneButtons) {
+      // house3d: Close out is lit while something it would turn off is on, and dim once all of that is off
+      if (config.scenes.find((x) => x.id === id)?.closeOut) {
+        const done = store.sceneActive(id, scope());
+        b.classList.toggle('active', !done);
+        b.classList.toggle('dim', done);
+      } else b.classList.toggle('active', store.sceneActive(id, scope()));
+    }
 
     for (const [id, { b, count }] of roomButtons) {
       b.classList.toggle('active', ui.room === id);
@@ -1219,7 +1505,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
 
   store.on(() => update());
   window.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && !closeSheet()) onMenu(null, 'escape');
+    if (ev.key === 'Escape' && !goBack()) onMenu(null, 'escape'); // house3d: one step back, like the back button
   });
 
   layoutTiles();
@@ -1228,7 +1514,7 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
   return {
     canvas,
     card,
-    attach(w) { world = w; card.classList.remove('booting'); levelShown(w.level); goHome(); },
+    attach(w) { world = w; card.classList.remove('booting'); levelShown(w.level); goHome(); restoreNav(); },
     /** house3d: where each item's auto-off timer comes from: Map(item id -> source). */
     setTimerSources(src) { timerSources = src; for (const id of src.keys()) tiles.get(id)?.update(); }, // a sheet opened later shows its timer
     /** house3d: the auto-off timers counting down now: Map(item id -> { left, total, how }). */
@@ -1244,9 +1530,13 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     showTooltip,
     openSheet,
     closeSheet,
+    /** house3d: one step back from a sheet (see goBack); false when no sheet is open. */
+    back: goBack,
     selectRoom,
     toggleLight,
     get room() { return ui.room; },
+    /** house3d: the TV system a plan item is part of, or null. */
+    systemOf(id) { return av.systemOf.get(id) || null; },
     setNotch(x) { card.style.setProperty('--notch-x', `${x}px`); },
     setAgentLive(live) { aiBadge.hidden = !live; },
     /** The stage and the controls moved (a Duo folded or opened): the controls settle in place. */
@@ -1268,18 +1558,23 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
         const count = h('span.group-n');
         let hold = 0;
         let held = false;
+        let downAt = 0;
         const b = h('button.group', {
           title: `${g.name}: ${g.members.length} devices · tap to switch, press and hold for brightness and colour`,
-          onclick: () => {
+          onclick: (e) => {
+            const long = e.detail !== 0 && downAt && performance.now() - downAt >= 450; // detail 0: a key, not a press
+            downAt = 0;
             if (held) { held = false; return; }
+            // house3d: a busy 3D view can run the hold timer late: a press held that long still opens the sheet
+            if (long) { clearTimeout(hold); haptic('medium'); openSheet({ kind: 'group', id: g.id }); return; }
             haptic('medium');
             const on = !g.members.some((m) => state.lights[m]?.on);
             switchGroup(g, on);
             hooks.show(g, true); setTimeout(() => hooks.show(g, false), 1600);
           },
-          onpointerdown: () => { held = false; hold = setTimeout(() => { held = true; haptic('medium'); openSheet({ kind: 'group', id: g.id }); }, 450); },
+          onpointerdown: () => { held = false; downAt = performance.now(); hold = setTimeout(() => { held = true; haptic('medium'); openSheet({ kind: 'group', id: g.id }); }, 450); },
           onpointerup: () => clearTimeout(hold),
-          onpointercancel: () => clearTimeout(hold),
+          onpointercancel: () => { clearTimeout(hold); downAt = 0; },
           onpointerenter: () => hooks.show(g, true),
           onpointerleave: () => { clearTimeout(hold); if (ui.sheet?.id !== g.id) hooks.show(g, false); },
           oncontextmenu: (e) => e.preventDefault(),

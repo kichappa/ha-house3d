@@ -1,4 +1,5 @@
 import { haptic } from '../bridge.js';
+import { icon } from './icons.js';
 
 // Minimal hyperscript helper: h('div.class', { onclick, style, ... }, ...children)
 export function h(spec, props, ...children) {
@@ -79,8 +80,11 @@ export function createSlider({ min, max, step = 1, value, gradient, compact = fa
 }
 
 // Popup menu anchored to an element, opening upwards (the tiles sit at the bottom of the card).
-export function openMenu(host, anchor, items, { onClose } = {}) {
+export function openMenu(host, anchor, items, { onClose, rowHeight = 0, minWidth = 0 } = {}) {
   const menu = h('div.menu');
+  // house3d: rows as tall as the field that opened it (the plan editor's 32 px selects), as wide as it
+  if (rowHeight) { menu.classList.add('compact'); menu.style.setProperty('--row-h', `${rowHeight}px`); }
+  if (minWidth) menu.style.minWidth = `${minWidth}px`;
   let closed = false;
   const close = () => {
     if (closed) return;
@@ -100,6 +104,7 @@ export function openMenu(host, anchor, items, { onClose } = {}) {
 
   for (const item of items) {
     if (item === '-') { menu.append(h('hr')); continue; }
+    if (item.header) { menu.append(h('div.menu-head', item.header)); continue; } // house3d: an optgroup's name
     menu.append(h(`button${item.selected ? '.selected' : ''}`, {
       onclick: () => { close(); item.action(); },
     }, h('span', item.label), item.icon));
@@ -109,11 +114,20 @@ export function openMenu(host, anchor, items, { onClose } = {}) {
   const hr = host.getBoundingClientRect();
   const ar = anchor.getBoundingClientRect();
   const mw = menu.offsetWidth;
-  const mh = menu.offsetHeight;
-  const below = ar.top - hr.top < mh + 16;
+  // house3d: a long list (every entity) ran off the screen with no way to scroll it. It opens on the side
+  // with more room (below when the whole list fits there), is capped to that room and scrolls inside,
+  // starting at the current choice.
+  const natural = menu.scrollHeight;
+  const roomBelow = hr.bottom - ar.bottom - 18;
+  const roomAbove = ar.top - hr.top - 18;
+  const below = roomBelow >= natural || roomBelow >= roomAbove;
+  const mh = Math.min(natural, Math.max(140, below ? roomBelow : roomAbove));
+  if (mh < natural) { menu.style.maxHeight = `${mh}px`; menu.classList.add('scrolls'); }
   const left = clamp(ar.right - hr.left - mw, 10, hr.width - mw - 10);
   menu.style.left = `${left}px`;
   menu.style.top = below ? `${ar.bottom - hr.top + 8}px` : `${ar.top - hr.top - mh - 8}px`;
+  const picked = menu.querySelector('button.selected');
+  if (picked && mh < natural) menu.scrollTop = Math.max(0, picked.offsetTop - mh / 2 + picked.offsetHeight / 2);
   const ox = clamp(((ar.left + ar.width / 2 - hr.left - left) / mw) * 100, 10, 90);
   menu.style.setProperty('--origin', `${ox}% ${below ? '0%' : '100%'}`);
 
@@ -122,6 +136,32 @@ export function openMenu(host, anchor, items, { onClose } = {}) {
     document.addEventListener('keydown', onKey, true);
   }, 0);
   return close;
+}
+
+/* ---------- house3d: native selects with the app's own menu ---------- */
+
+// A <select>'s list is drawn by the operating system (a white Windows list in a dark editor). Inside
+// `root`, a click on a select opens the app's menu instead; picking sets the select's value and fires
+// change and input, so code bound to the select works as before. The keyboard still uses the select itself.
+export function styleSelects(root) {
+  const host = h('div.menu-host');
+  document.body.append(host);
+  root.addEventListener('mousedown', (ev) => {
+    const sel = ev.target.closest?.('select');
+    if (!sel || sel.disabled || sel.multiple || ev.button !== 0) return;
+    ev.preventDefault();
+    sel.focus();
+    const items = [];
+    const option = (o) => ({ label: o.textContent, selected: o.value === sel.value, disabled: o.disabled,
+      icon: o.value === sel.value ? icon('check', 15, 2.4) : null,
+      action: () => { if (sel.value === o.value) return; sel.value = o.value; sel.dispatchEvent(new Event('input', { bubbles: true })); sel.dispatchEvent(new Event('change', { bubbles: true })); } });
+    for (const child of sel.children) {
+      if (child.tagName === 'OPTGROUP') { items.push({ header: child.label }); for (const o of child.children) items.push(option(o)); }
+      else if (child.tagName === 'OPTION') items.push(option(child));
+    }
+    sel.classList.add('open');
+    openMenu(host, sel, items.filter((i) => !i.disabled), { rowHeight: sel.offsetHeight, minWidth: sel.offsetWidth, onClose: () => sel.classList.remove('open') });
+  }, true);
 }
 
 /* ---------- colour helpers + picker ---------- */

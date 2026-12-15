@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { box, cyl, mat, at } from './kit.js';
 import { makeTimerBadge } from './timer.js';
+import { QUALITY } from './quality.js';
 
 const STOPS = [
   [2200, new THREE.Color('#ff9438')],
@@ -131,17 +132,65 @@ const fixtures = {
   strip(cfg) {
     const y = cfg.y ?? 1;
     const length = cfg.length ?? 1;
-    const n = Math.max(1, Math.round(length / 1.0));
+    // house3d: "legs" (m) bends the strip into an inverted U (a TV backlight strip: top bar plus two legs
+    // hanging down from its ends); "z" (m) moves it along the facing axis (negative = behind, e.g. a TV's back).
+    const legs = Math.max(0, cfg.legs ?? 0);
+    const z = cfg.z ?? 0;
+    const lz = legs ? z - 0.08 : 0.05; // a U lights the wall behind it
+    // house3d: per-LED colours (full quality only, see LightUnit.setPixels): cfg.leds = { legA, top, legB, skip }
+    // LEDs counted up leg A (-x), across the top, down leg B; `skip` = positions with no data (a dead pad).
+    const perLed = Boolean(legs && cfg.leds && !QUALITY.low);
+    const n = perLed ? 3 : Math.max(1, Math.round(length / 1.0));
+    const total = length + 2 * legs;
     const lights = [];
-    for (let i = 0; i < n; i++) {
-      const x = -length / 2 + (length / n) * (i + 0.5);
-      lights.push(point((cfg.intensity ?? 1.6) / n, y, { shadow: false, distance: 3.2, x, z: 0.05 }));
+    // house3d: low power: one light for the whole strip. Three (top + legs) pushed the living room past the
+    // light budget's slots with the TV and two lamps on: every pixel then shaded every light (the Tab S3 slowed).
+    const lean = QUALITY.low;
+    for (let i = 0; i < (lean ? 1 : n); i++) {
+      const x = lean ? 0 : -length / 2 + (length / n) * (i + 0.5);
+      lights.push(point(lean ? (cfg.intensity ?? 1.6) : ((cfg.intensity ?? 1.6) * length / total) / n, lean ? y - legs / 3 : y,
+        { shadow: false, distance: 3.2, x, z: lz }));
+    }
+    const glow = [at(box(length, 0.022, 0.022, glowMaterial(), { r: 0.008 }), 0, y - 0.011, z)];
+    if (legs) {
+      for (const s of [-1, 1]) {
+        if (!lean) lights.push(point((cfg.intensity ?? 1.6) * legs / total, y - legs / 2, { shadow: false, distance: 2.6, x: s * length / 2, z: lz }));
+        glow.push(at(box(0.022, legs, 0.022, glowMaterial(), { r: 0.008 }), s * (length / 2 - 0.011), y - legs, z));
+      }
+    }
+    let pixels = null;
+    let pixelGroups = null;
+    if (perLed) {
+      const { legA = 0, top = 0, legB = 0, skip = [] } = cfg.leds;
+      const at2 = [];
+      for (let p = 0; p < legA + top + legB; p++) {
+        if (skip.includes(p)) continue;
+        if (p < legA) at2.push([-length / 2 + 0.011, y - legs + (legs * (p + 0.5)) / legA]);
+        else if (p < legA + top) at2.push([-length / 2 + (length * (p - legA + 0.5)) / top, y]);
+        else at2.push([length / 2 - 0.011, y - (legs * (p - legA - top + 0.5)) / legB]);
+      }
+      pixels = new THREE.InstancedMesh(new THREE.BoxGeometry(0.014, 0.014, 0.01),
+        new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false }), at2.length);
+      const m4 = new THREE.Matrix4();
+      const black = new THREE.Color(0, 0, 0);
+      at2.forEach(([px, py], i) => { pixels.setMatrixAt(i, m4.makeTranslation(px, py, z - 0.016)); pixels.setColorAt(i, black); });
+      pixels.visible = false;
+      // each point light takes the mean of the LEDs nearest to it
+      pixelGroups = lights.map(() => []);
+      at2.forEach(([px, py], i) => {
+        let best = 0;
+        let bd = Infinity;
+        lights.forEach((l, j) => { const d = (l.position.x - px) ** 2 + (l.position.y - py) ** 2; if (d < bd) { bd = d; best = j; } });
+        pixelGroups[best].push(i);
+      });
     }
     return {
       parts: [],
-      glow: [at(box(length, 0.022, 0.022, glowMaterial(), { r: 0.008 }), 0, y - 0.011, 0)],
+      glow,
       lights,
-      hit: [length + 0.2, 0.4, 0.4, y],
+      pixels,
+      pixelGroups,
+      hit: [length + 0.2, Math.max(0.4, legs + 0.2), 0.4, y - legs / 2],
     };
   },
 
@@ -287,7 +336,8 @@ const fixtures = {
       ],
       glow: [at(box(w, w * 0.55, 0.01, screen, { r: 0.004 }), 0, y - w * 0.275, 0.022)],
       glowScale: 0.3,
-      lights: [point(cfg.intensity ?? 1.2, y, { shadow: false, distance: 3, z: 0.4 })],
+      // house3d: low power: the screen glows but lights nothing (a light costs every pixel on the Tab S3)
+      lights: QUALITY.low ? [] : [point(cfg.intensity ?? 1.2, y, { shadow: false, distance: 3, z: 0.4 })],
       hit: [w + 0.2, w * 0.65, 0.4, y],
     };
   },
@@ -554,7 +604,51 @@ export class LightUnit {
     this.hoverGoal = 0;
     this.pulse = 0;
     this.delay = 0;
+    // house3d: live per-LED colours of a strip (setPixels); its own scope, so the batcher leaves it alone
+    this.pixels = f.pixels || null;
+    if (this.pixels) {
+      this.pixels.position.y = -this.pivotY;
+      this.pixels.userData.anim = true;
+      this.pixels.material.userData.live = true;
+      this.model.add(this.pixels);
+      this.pixGroups = f.pixelGroups;
+      this.pixCur = new Float32Array(this.pixels.count * 3);
+      this.pixGoal = new Float32Array(this.pixels.count * 3);
+      this.pixLive = false;
+      this.pixMoving = false;
+    }
     this.write();
+  }
+
+  /**
+   * house3d: a strip's live colours, "RRGGBB" per LED in data order (WLED's live view), or null to go back
+   * to its one colour. LED values are linear light: the hue is kept and dim LEDs are lifted (square root of
+   * the level) so a dark scene still reads. Returns true if the picture changes.
+   */
+  setPixels(hex) {
+    if (!this.pixels) return false;
+    if (!hex) {
+      const was = this.pixLive;
+      this.pixLive = false;
+      if (was) this.write();
+      return was;
+    }
+    const n = Math.min(this.pixels.count, Math.floor(hex.length / 6));
+    for (let i = 0; i < n; i++) {
+      const r = parseInt(hex.substr(6 * i, 2), 16) || 0;
+      const g = parseInt(hex.substr(6 * i + 2, 2), 16) || 0;
+      const b = parseInt(hex.substr(6 * i + 4, 2), 16) || 0;
+      const mx = Math.max(r, g, b);
+      const k = mx ? Math.sqrt(mx / 255) / mx : 0;
+      this.pixGoal[3 * i] = r * k;
+      this.pixGoal[3 * i + 1] = g * k;
+      this.pixGoal[3 * i + 2] = b * k;
+    }
+    if (!this.pixLive) this.pixCur.set(this.pixGoal);
+    this.pixLive = true;
+    this.pixMoving = true;
+    this.write();
+    return true;
   }
 
   // Anchor used for tooltips.
@@ -625,6 +719,19 @@ export class LightUnit {
 
   step(dt) {
     if (this.delay > 0) { this.delay -= dt; return true; }
+    // house3d: live LED colours ease towards each new reading (they come every few seconds)
+    let px = false;
+    if (this.pixels && this.pixLive && this.pixMoving) {
+      const kp = 1 - Math.exp(-dt * 3);
+      let d = 0;
+      for (let i = 0; i < this.pixCur.length; i++) {
+        const v = this.pixGoal[i] - this.pixCur[i];
+        this.pixCur[i] += v * kp;
+        d += Math.abs(v);
+      }
+      if (d < 0.004 * this.pixCur.length) { this.pixCur.set(this.pixGoal); this.pixMoving = false; }
+      px = true;
+    }
     const k = 1 - Math.exp(-dt * (this.goal > this.level ? 7 : 5));
     const dl = this.goal - this.level;
     const dh = this.hoverGoal - this.hover;
@@ -638,7 +745,8 @@ export class LightUnit {
         this.write();
         return true;
       }
-      return false;
+      if (px) this.write();
+      return px;
     }
     this.level += dl * k;
     this.hover += dh * (1 - Math.exp(-dt * 14));
@@ -662,7 +770,37 @@ export class LightUnit {
       if (this.level < 0.001) m.emissive.copy(tmp.set('#5b6b93'));
       m.color.copy(tmp.set('#8d8f96')).lerp(this.color, this.lightOn ? Math.min(1, this.level * 2) : 0);
     }
+    if (this.pixels) this.writePixels(out, e);
     const s = 1 + this.hover * 0.14 + Math.sin(this.pulse * Math.PI) * 0.22;
     this.model.scale.setScalar(s);
+  }
+
+  // house3d: live LED colours -> the LED dots, each point light (its nearest LEDs' mean, dimmed with them)
+  // and the strip body (the overall mean). Without live colours the dots hide and write() above stands.
+  writePixels(out, e) {
+    const live = this.pixLive && this.lightOn && this.level > 0.001;
+    this.pixels.visible = live;
+    if (!live) return;
+    const c = this.pixCur;
+    const s = 1.8 * Math.pow(this.level, 0.7); // over 1: the dots bloom
+    for (let i = 0; i < this.pixels.count; i++) this.pixels.setColorAt(i, tmp.setRGB(c[3 * i] * s, c[3 * i + 1] * s, c[3 * i + 2] * s));
+    this.pixels.instanceColor.needsUpdate = true;
+    let ar = 0, ag = 0, ab = 0;
+    this.lights.forEach((l, j) => {
+      const idx = this.pixGroups[j];
+      let r = 0, g = 0, b = 0;
+      for (const i of idx) { r += c[3 * i]; g += c[3 * i + 1]; b += c[3 * i + 2]; }
+      ar += r; ag += g; ab += b;
+      const mx = Math.max(r, g, b);
+      if (!idx.length || mx <= 0) { l.intensity = 0; return; }
+      l.color.setRGB(r / mx, g / mx, b / mx);
+      l.intensity = l.userData.max * out * Math.min(1, mx / idx.length);
+    });
+    const amx = Math.max(ar, ag, ab);
+    for (const m of this.glow) {
+      if (amx > 0) m.emissive.setRGB(ar / amx, ag / amx, ab / amx); else m.emissive.setRGB(0, 0, 0);
+      m.emissiveIntensity = e * Math.min(1, amx / this.pixels.count) + this.hover * 0.5;
+      m.color.copy(m.emissive);
+    }
   }
 }

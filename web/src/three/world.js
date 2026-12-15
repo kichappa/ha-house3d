@@ -1085,6 +1085,11 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
       if (changed) wake(2);
     },
 
+    // house3d: a strip's live LED colours ("RRGGBB" per LED) or null (livepixels.js)
+    setPixels(id, hex) {
+      if (lights.get(id)?.setPixels(hex)) wake(2);
+    },
+
     // house3d: a presence sensor's live state { present, moving, distance (m), inBed }
     setPresence(id, s) {
       presence.set(id, s);

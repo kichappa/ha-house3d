@@ -273,10 +273,20 @@ export function normalize(raw) {
       min: a.min ?? 16, max: a.max ?? 30, level: roomLevel.get(a.room) };
   });
 
+  // house3d: "closeOut": true = a "Close out" scene: everything safe to turn off in the room (or the
+  // whole home) goes off, TV systems included; see store.closable for what counts as safe.
   const scenes = (raw.scenes || []).map((s) => {
     need(typeof s.id === 'string' && s.id, 'A scene is missing an "id"');
-    return { id: s.id, name: s.name || s.id, icon: s.icon || 'sun', lights: s.lights || {}, acs: s.acs || {}, toggle: s.toggle === true };
+    return { id: s.id, name: s.name || s.id, icon: s.icon || 'sun', lights: s.lights || {}, acs: s.acs || {}, toggle: s.toggle === true,
+      closeOut: s.closeOut === true, followTv: s.followTv === true };
   });
+
+  const systems = normalizeSystems(raw.systems, roomIds, mainOf, new Set(lights.map((l) => l.id)));
+  // house3d: the dashboard's tile arrangement: { order: { room id: [tile keys] }, width: { tile key: 'full' | 'half' } }
+  // (tile key: a light's or AC's id, or "system:<id>"), set with Arrange in the list's head
+  const tiles = { order: {}, width: {} };
+  for (const [r, keys] of Object.entries(raw.tiles?.order || {})) if (Array.isArray(keys)) tiles.order[mainOf.get(r) ?? r] = keys.filter((k) => typeof k === 'string');
+  for (const [k, w] of Object.entries(raw.tiles?.width || {})) if (w === 'full' || w === 'half') tiles.width[k] = w;
 
   const furniture = (raw.furniture || []).map((f, i) => {
     const level = levelOf(f, `Furniture #${i + 1}`);
@@ -313,6 +323,79 @@ export function normalize(raw) {
     lights,
     acs,
     scenes,
+    systems,
+    tiles,
     bounds: all,
   };
+}
+
+// ---------- house3d: AV systems (a TV, the soundbar it goes through, the boxes plugged into them) ----------
+//
+// "systems": [{ id, name, room, items: [plan item ids drawn as part of it], lights: [lamps that go with it], defaultSource,
+//   devices: [{ id, name, kind, entity, adb, remote, inputs, sources: { port: source name }, power, hub, item }],
+//   links: [{ from: device id, to: device id, port }] }]
+// A link is one HDMI cable: `from`'s output into input `port` (1-based) of `to`. A device has one
+// output. power: how "turn the system off" reaches it: "auto" (its Home Assistant entity when that
+// can switch it off, else HDMI-CEC), "entity", "cec" (the standby signal a hub broadcasts) or "none"
+// (left on: a PC that is also a server). hub: a streamer that broadcasts CEC standby to every HDMI
+// device when it goes to sleep (Android TV with power_control_mode = broadcast), driven over ADB.
+
+export const AV_KINDS = {
+  display: { name: 'TV or display', icon: 'tv', inputs: 4 },
+  audio: { name: 'Soundbar or receiver', icon: 'soundbar', inputs: 2 },
+  streamer: { name: 'Streamer', icon: 'cast', inputs: 0 },
+  console: { name: 'Game console', icon: 'gamepad', inputs: 0 },
+  pc: { name: 'Computer', icon: 'laptop', inputs: 0 },
+  other: { name: 'Other HDMI device', icon: 'cable', inputs: 0 },
+};
+export const AV_POWER = ['auto', 'entity', 'cec', 'none'];
+// The sections of a TV system's panel, in their default order; "panel" (order) and "panelHidden" change it.
+export const AV_PANEL = [
+  // named as the panel's own section headings
+  ['remote', 'Remote'], ['watch', 'Watch'], ['lights', 'Lights'], ['playback', 'Playback'],
+  ['picture', 'Backlight from the picture'], ['inputs', 'Input and sound mode'], ['devices', 'In this system'],
+];
+
+function normalizeSystems(list, roomIds, mainOf, itemIds) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  return list.filter((s) => s && typeof s.id === 'string' && s.id).map((s) => {
+    need(!seen.has(s.id), `Duplicate system id "${s.id}"`);
+    seen.add(s.id);
+    const room = mainOf.get(s.room) ?? s.room;
+    need(roomIds.has(room), `System "${s.id}" refers to unknown room "${s.room}"`);
+    const devIds = new Set();
+    const devices = (Array.isArray(s.devices) ? s.devices : []).filter((d) => d && typeof d.id === 'string' && d.id).map((d) => {
+      need(!devIds.has(d.id), `System "${s.id}" has two devices "${d.id}"`);
+      devIds.add(d.id);
+      const kind = AV_KINDS[d.kind] ? d.kind : 'other';
+      const inputs = Number.isInteger(d.inputs) && d.inputs >= 0 && d.inputs <= 12 ? d.inputs : AV_KINDS[kind].inputs;
+      const str = (v) => (typeof v === 'string' && v ? v : null);
+      return { id: d.id, name: str(d.name) || d.id, kind, entity: str(d.entity), adb: str(d.adb), remote: str(d.remote), inputs,
+        sources: d.sources && typeof d.sources === 'object' ? d.sources : {}, power: AV_POWER.includes(d.power) ? d.power : 'auto',
+        ownSources: Array.isArray(d.ownSources) ? d.ownSources.filter((x) => typeof x === 'string') : null, // its own inputs under "Watch"; null: Bluetooth
+        hub: d.hub === true, item: itemIds.has(d.item) ? d.item : null, state: d.state !== false };
+    });
+    const byId = new Map(devices.map((d) => [d.id, d]));
+    const taken = new Set();
+    const outs = new Set();
+    const links = (Array.isArray(s.links) ? s.links : []).filter((l) => {
+      const to = byId.get(l?.to);
+      // a dropped link (a device that is gone, a port that is not there) is ignored, not an error
+      if (!byId.has(l?.from) || !to || l.from === l.to || !Number.isInteger(l.port) || l.port < 1 || l.port > to.inputs) return false;
+      const key = `${l.to}:${l.port}`;
+      if (taken.has(key) || outs.has(l.from)) return false;
+      taken.add(key); outs.add(l.from);
+      return true;
+    }).map((l) => ({ from: l.from, to: l.to, port: l.port }));
+    const items = (Array.isArray(s.items) ? s.items : []).filter((id) => itemIds.has(id));
+    for (const d of devices) if (d.item && !items.includes(d.item)) items.push(d.item);
+    // lights that go with the TV (an LED strip mirroring the picture, a backlight): controlled from its panel
+    const lights = (Array.isArray(s.lights) ? s.lights : []).filter((id) => itemIds.has(id) && !items.includes(id));
+    const known = AV_PANEL.map(([id]) => id);
+    const panel = [...new Set((Array.isArray(s.panel) ? s.panel : []).filter((x) => known.includes(x))), ...known];
+    const panelHidden = (Array.isArray(s.panelHidden) ? s.panelHidden : []).filter((x) => known.includes(x));
+    return { id: s.id, name: typeof s.name === 'string' && s.name ? s.name : 'TV', room, items, lights, devices, links,
+      defaultSource: byId.has(s.defaultSource) ? s.defaultSource : null, panel: [...new Set(panel)], panelHidden };
+  });
 }

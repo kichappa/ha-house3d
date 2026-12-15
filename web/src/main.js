@@ -16,11 +16,13 @@ import { layoutPin, applyUiPrefs } from './prefs.js';
 applyUiPrefs(); // house3d: html.lowpower (flat controls over the 3D view) on low-power devices
 import { initWake } from './wake.js';
 import { watchTimers } from './timers.js';
+import { watchLivePixels } from './livepixels.js';
+import { watchSystems } from './av.js'; // house3d: TV systems
 
 const DEMO_PLANS = [
-  { id: 'home', name: 'Demo · Apartment' },
-  { id: 'studio', name: 'Demo · Studio' },
-  { id: 'house', name: 'Demo · House on two floors' },
+  { id: 'home', name: 'Demo Â· Apartment' },
+  { id: 'studio', name: 'Demo Â· Studio' },
+  { id: 'house', name: 'Demo Â· House on two floors' },
 ];
 const STAGE_INSETS = [62, 50]; // header above, panel overlap below
 
@@ -95,8 +97,9 @@ async function boot() {
       else if (reason === 'kiosk') {
         const { on, ok } = toggleKiosk();
         panel.setKioskIcon(on);
-        panel.toast(!ok ? 'Could not find Home Assistant’s bars here (open it from the House 3D dashboard)'
-          : on ? 'Full screen on this device · tap again to leave' : 'Full screen off');
+        // house3d: only the failure is an error (red); on / off is news
+        panel.toast(!ok ? 'Could not find Home Assistantâ€™s bars here (open it from the House 3D dashboard)'
+          : on ? 'Full screen on this device Â· tap again to leave' : 'Full screen off', null, ok ? 'info' : null);
       }
       else if (reason === 'layout') panel.openSheet({ kind: 'display' }); // layout, graphics, refresh
       else openEditor(); // house3d: the menu button opens the plan editor
@@ -121,6 +124,7 @@ async function boot() {
     });
     function holdTarget(target) {
         if (target.kind === 'ac' || target.kind === 'group') { panel.openSheet({ kind: target.kind, id: target.id }); return; } // house3d: a zone = its group's sheet
+        if (target.kind === 'light' && panel.systemOf(target.id)) { panel.openSheet({ kind: 'system', id: panel.systemOf(target.id).id }); return; } // house3d: TV system
         const cfg = store.lightCfg.get(target.id);
         if (cfg.dumb || (cfg.plate && !isLinked(cfg))) { handlePick(target); return; } // nothing to adjust: show its switch
         panel.openSheet({ kind: 'light', id: target.id });
@@ -129,18 +133,21 @@ async function boot() {
         if (!target) return;
         if (target.kind === 'light') {
           const cfg = store.lightCfg.get(target.id);
+          // house3d: the TV, soundbar or speakers of a TV system: the system's controls
+          const sys = panel.systemOf(target.id);
+          if (sys) { haptic('light'); panel.openSheet({ kind: 'system', id: sys.id }); return; }
           // house3d: a dumb device shows which wall plate powers it, instead of switching.
           if (cfg.dumb) {
             const src = cfg.poweredBy && store.lightCfg.get(cfg.poweredBy);
             if (src) world.highlight(src.id);
             panel.toast(src ? `${cfg.name} is powered by ${src.name}${isLinked(src) ? '' : ' (a plain switch)'}`
-              : `${cfg.name}: no switch or outlet set for it yet (editor → Powered by)`);
+              : `${cfg.name}: no switch or outlet set for it yet (editor â†’ Powered by)`, null, 'info'); // house3d: not an error
             return;
           }
           if (cfg.plate && !isLinked(cfg)) {
             world.highlight(cfg.id, 2);
             const powers = config.lights.filter((l) => l.poweredBy === cfg.id).map((l) => l.name);
-            panel.toast(`${cfg.name} is a plain switch${powers.length ? ` for ${powers.join(', ')}` : ''}`);
+            panel.toast(`${cfg.name} is a plain switch${powers.length ? ` for ${powers.join(', ')}` : ''}`, null, 'info'); // house3d
             for (const l of config.lights) if (l.poweredBy === cfg.id) world.highlight(l.id, 2);
             return;
           }
@@ -160,10 +167,14 @@ async function boot() {
   }
 
   panel.attach(world);
+  watchSystems(config, store); // house3d: TV systems: on while anything in them is on
   initKiosk(); // this device's full-screen choice
 
   // house3d: people seen by presence sensors
   watchPresence(config, (id, s) => world.setPresence(id, s));
+
+  // house3d: LED strips with live colours (full quality only)
+  watchLivePixels(config, world, store);
 
   // house3d: auto-off timers (a plug's own, a countdown number, an automation): tiles, sheets and
   // a badge in 3D. Two items on one entity (a bike and its charger's plug) get one badge, on the device.
@@ -264,7 +275,7 @@ async function boot() {
     window.addEventListener('pointerup', (ev) => {
       const swiped = edge && ev.clientX - edge.x > 56 && Math.abs(ev.clientY - edge.y) < 80;
       edge = null;
-      if (swiped && panel.closeSheet()) haptic('light');
+      if (swiped && panel.back()) haptic('light'); // house3d: one step back, like the sheet's back button
     }, true);
     window.addEventListener('pointercancel', () => { edge = null; }, true);
   }
@@ -285,6 +296,7 @@ async function boot() {
   };
   incoming.openDevice = (id) => {
     if (store.acCfg.has(id)) panel.openSheet({ kind: 'ac', id });
+    else if (panel.systemOf(id)) panel.openSheet({ kind: 'system', id: panel.systemOf(id).id }); // house3d
     else if (store.lightCfg.has(id)) panel.openSheet({ kind: 'light', id });
     else if (config.rooms.some((r) => r.id === id)) { panel.closeSheet(); panel.selectRoom(id); }
   };
@@ -339,23 +351,23 @@ async function boot() {
     }
     if (isNative) {
       items.push('-',
-        { label: 'Edit home…', action: () => post('openEditor') },
-        { label: 'AI access…', action: () => post('openAgent') },
-        { label: 'Load floor plan…', action: () => post('loadPlan') },
+        { label: 'Edit homeâ€¦', action: () => post('openEditor') },
+        { label: 'AI accessâ€¦', action: () => post('openAgent') },
+        { label: 'Load floor planâ€¦', action: () => post('loadPlan') },
         { label: 'Reveal plan file', action: () => post('revealPlan') },
         '-',
         {
-          label: openAtLogin === 'needsApproval' ? 'Open at login — allow in Settings…' : 'Open at login',
+          label: openAtLogin === 'needsApproval' ? 'Open at login â€” allow in Settingsâ€¦' : 'Open at login',
           icon: openAtLogin === 'on' ? icon('check', 16, 2.4) : null,
           action: () => post('setOpenAtLogin', { on: openAtLogin !== 'on' }),
         },
-        { label: 'Settings…', action: () => post('openSettings') },
+        { label: 'Settingsâ€¦', action: () => post('openSettings') },
         { label: 'Quit House Control', action: () => post('quit') });
     }
     openMenu(panel.anchorMenu, anchor, items);
   }
 
-  // ⌘, opens the Mac's Settings window, as in every Mac app (the panel has no menu bar of its own).
+  // âŒ˜, opens the Mac's Settings window, as in every Mac app (the panel has no menu bar of its own).
   if (isNative && !isPhone) {
     window.addEventListener('keydown', (ev) => {
       if (ev.metaKey && ev.key === ',') { ev.preventDefault(); post('openSettings'); }
@@ -364,6 +376,7 @@ async function boot() {
 
   const opened = window.__HOUSE_BOOT__?.openDevice || new URLSearchParams(location.search).get('device');
   if (store.acCfg.has(opened)) panel.openSheet({ kind: 'ac', id: opened });
+  else if (panel.systemOf(opened)) panel.openSheet({ kind: 'system', id: panel.systemOf(opened).id }); // house3d
   else if (store.lightCfg.has(opened)) panel.openSheet({ kind: 'light', id: opened });
 
   if (!isNative) show();
@@ -399,8 +412,24 @@ async function renderShot(config, store, room) {
 
 initWake(); // Browser Mod's black screen: wake it from inside this frame, never act on the wake-up tap
 
-const mode = window.__HOUSE_BOOT__?.mode || new URLSearchParams(location.search).get('mode') || 'panel';
-if (mode === 'editor') {
+// house3d: a Home Assistant refresh reloads this frame from its fixed address, so the editor's own address (and
+// with it "you were in the plan editor") is gone: the tab's session storage remembers it for 30 minutes.
+function editorAgain() {
+  if (window.__HOUSE_BOOT__?.mode || new URLSearchParams(location.search).get('mode')) return false;
+  let saved = '';
+  try { saved = sessionStorage.getItem('house3d:nav') || ''; } catch { return false; }
+  const q = new URLSearchParams(saved);
+  if (q.get('mode') !== 'editor' || !(Date.now() / 1000 - Number(q.get('t') || 0) < 30 * 60)) return false;
+  const u = new URL(location.href);
+  u.searchParams.set('mode', 'editor');
+  u.hash = saved;
+  location.replace(u.toString());
+  return true;
+}
+const mode = editorAgain() ? 'reload' : window.__HOUSE_BOOT__?.mode || new URLSearchParams(location.search).get('mode') || 'panel';
+if (mode === 'reload') {
+  // on its way to the editor
+} else if (mode === 'editor') {
   document.documentElement.classList.add('mode-editor');
   import('./editor/editor.js').then((m) => m.bootEditor(app)).catch((e) => fatal('Editor failed to start', e));
 } else if (mode === 'scan') {

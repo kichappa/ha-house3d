@@ -17,6 +17,9 @@ function defaultLight(cfg) {
 const isLamp = (cfg) => !cfg.plate && !cfg.dumb && !cfg.device;
 // house3d: "critical" devices (a fridge's or a server's plug…) are never switched in bulk.
 const bulk = (cfg) => isLamp(cfg) && !cfg.critical;
+// house3d: what "Close out" leaves alone whatever it is plugged into: things that must keep running
+// (a fridge, a charging bike, a washer mid-cycle) and sensors. "keepOn": true in the plan adds any item.
+export const KEEP_ON_TYPES = new Set(['fridge', 'washer', 'dryer', 'appliance', 'bike', 'presence']);
 
 function defaultAC(cfg, outdoor) {
   return {
@@ -32,7 +35,9 @@ export function createStore(config) {
   const lightCfg = new Map(config.lights.map((l) => [l.id, l]));
   const acCfg = new Map(config.acs.map((a) => [a.id, a]));
 
-  const state = { lights: {}, acs: {}, scene: null };
+  // house3d: roomScenes: the scene last applied to one room only ({ room id: scene id }); `scene` is
+  // the one applied to the whole home. systems: { system id: { on } } from av.js (its devices' states).
+  const state = { lights: {}, acs: {}, scene: null, roomScenes: {}, systems: {} };
   for (const l of config.lights) state.lights[l.id] = defaultLight(l);
   for (const a of config.acs) state.acs[a.id] = defaultAC(a, config.outdoorTemp);
   // What each real AC can do, as reported by the native side. A simulated AC can do everything.
@@ -46,6 +51,7 @@ export function createStore(config) {
       for (const [id, s] of Object.entries(saved.acs || {})) if (state.acs[id]) Object.assign(state.acs[id], s);
       for (const [id, f] of Object.entries(saved.features || {})) if (state.acs[id]) features[id] = f;
       state.scene = saved.scene || null;
+      state.roomScenes = saved.roomScenes && typeof saved.roomScenes === 'object' ? saved.roomScenes : {};
       restored = true;
     }
   } catch { /* storage unavailable: start from defaults */ }
@@ -57,15 +63,19 @@ export function createStore(config) {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ home: config.name, ...state, features }));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ home: config.name, ...state, systems: undefined, features }));
       } catch { /* ignore */ }
     }, 200);
   }
 
   // A dumb device shows the on/off state of whatever powers it.
   const dumb = config.lights.filter((l) => l.dumb && l.poweredBy);
+  // house3d: a TV system's display (the TV in 3D) is lit while anything in the system is on.
+  const systemDisplays = (config.systems || []).map((s) => [s.id, s.devices.find((d) => d.kind === 'display' && d.item)?.item || s.items[0]])
+    .filter(([, item]) => item && state.lights[item]);
   function mirror() {
     for (const d of dumb) state.lights[d.id].on = Boolean(state.lights[d.poweredBy]?.on);
+    for (const [sid, item] of systemDisplays) if (state.systems[sid]) state.lights[item].on = Boolean(state.systems[sid].screen ?? state.systems[sid].on);
   }
 
   function emit(change) {
@@ -76,7 +86,7 @@ export function createStore(config) {
       post('summary', summary());
       // The native shell passes this on to its other views of the same home (the panel
       // and the island each run their own store), which adopt it without re-sending.
-      if (!change.adopted) post('state', { lights: state.lights, acs: state.acs, scene: state.scene, source: change.source ?? store.source ?? null });
+      if (!change.adopted) post('state', { lights: state.lights, acs: state.acs, scene: state.scene, roomScenes: state.roomScenes, source: change.source ?? store.source ?? null });
     }
   }
 
@@ -216,13 +226,38 @@ export function createStore(config) {
     return true;
   }
 
+  // house3d: a scene applied with a room touches only that room's devices.
+  const inRoom = (room, kind) => (id) => !room || (kind === 'lights' ? lightCfg.get(id)?.room : acCfg.get(id)?.room) === room;
+
   // The devices a scene switches on: named ones, or every one when "*" turns them on.
-  function sceneTargets(scene, kind = 'lights') {
+  function sceneTargets(scene, kind = 'lights', room = null) {
     const rules = scene[kind] || {};
-    const all = Object.keys(kind === 'lights' ? state.lights : state.acs);
+    const all = Object.keys(kind === 'lights' ? state.lights : state.acs).filter(inRoom(room, kind));
     const star = (id) => (kind === 'lights' ? (bulk(lightCfg.get(id)) ? rules['*']?.on : undefined)
       : acCfg.get(id)?.critical ? undefined : rules['*']?.on);
     return all.filter((id) => (rules[id]?.on ?? star(id)) === true);
+  }
+
+  // house3d: Close out. Safe to switch off: not critical, not marked keepOn, not something that must keep
+  // running; a wall plate or plug only when everything it powers is safe too (a laundry switch is not).
+  // A TV system's own items are left to the system (av.js switches every box in it off).
+  const systemItems = new Set((config.systems || []).flatMap((s) => s.items));
+  function closable(cfg) {
+    if (!cfg || cfg.critical || cfg.keepOn || KEEP_ON_TYPES.has(cfg.type)) return false;
+    if (cfg.plate) return config.lights.filter((l) => l.poweredBy === cfg.id).every(closable);
+    return true;
+  }
+  // house3d: is the TV this light goes with on? (a system it belongs to, or the one in its room)
+  const tvOnFor = (cfg) => (config.systems || []).some((s) => ((s.lights || []).includes(cfg.id) || s.items.includes(cfg.id) || s.room === cfg.room)
+    && state.systems[s.id]?.on);
+
+  /** The lights, ACs and TV systems Close out turns off in a room (null: the whole home). */
+  function closeOutTargets(room = null) {
+    const lights = config.lights.filter((l) => (!room || l.room === room) && !l.dumb && !systemItems.has(l.id) && closable(l)).map((l) => l.id);
+    // a thermostat runs the whole home (and keeps pipes from freezing): Close out leaves it alone
+    const acs = config.acs.filter((a) => (!room || a.room === room) && !a.critical && !a.keepOn && a.type !== 'thermostat').map((a) => a.id);
+    const systems = (config.systems || []).filter((s) => !room || s.room === room).map((s) => s.id);
+    return { lights, acs, systems };
   }
 
   function summary() {
@@ -263,55 +298,99 @@ export function createStore(config) {
         if (cfg.poweredBy && 'on' in patch) store.setLight(cfg.poweredBy, { on: patch.on });
         return;
       }
-      if (writeLight(id, patch)) { state.scene = null; emit({ type: 'light', id }); }
+      if (writeLight(id, patch)) { state.scene = null; delete state.roomScenes[cfg.room]; emit({ type: 'light', id }); }
     },
     toggleLight(id) { store.setLight(id, { on: !state.lights[id].on }); },
 
     setAllLights(on) {
       let any = false;
       for (const id of Object.keys(state.lights)) if (bulk(lightCfg.get(id))) any = writeLight(id, { on }) || any;
-      if (any) { state.scene = null; emit({ type: 'bulk' }); }
+      if (any) { state.scene = null; state.roomScenes = {}; emit({ type: 'bulk' }); }
     },
 
     setAC(id, patch) {
       if (writeAC(id, patch)) emit({ type: 'ac', id });
     },
 
-    /** True while a scene is in force: an on/off scene while any lamp it turns on is lit. */
-    sceneActive(sceneId) {
+    closable,
+    closeOutTargets,
+
+    /** True while a scene is in force: an on/off scene while any lamp it turns on is lit. house3d: with
+     *  a room, in that room (its own scene, else the whole home's); Close out while nothing it would
+     *  switch off is on. */
+    sceneActive(sceneId, room = null) {
       const scene = config.scenes.find((s) => s.id === sceneId);
-      if (!scene?.toggle) return state.scene === sceneId;
-      return sceneTargets(scene).some((id) => state.lights[id]?.on);
+      if (scene?.closeOut) {
+        const t = closeOutTargets(room);
+        return !t.lights.some((id) => state.lights[id]?.on) && !t.acs.some((id) => state.acs[id]?.on)
+          && !t.systems.some((id) => state.systems[id]?.on);
+      }
+      if (!scene?.toggle) return (room ? state.roomScenes[room] ?? state.scene : state.scene) === sceneId;
+      return sceneTargets(scene, 'lights', room).some((id) => state.lights[id]?.on);
     },
 
-    applyScene(sceneId) {
+    /** house3d: { room } applies it to that room only; without one, to the whole home. */
+    applyScene(sceneId, { room = null } = {}) {
       const scene = config.scenes.find((s) => s.id === sceneId);
       if (!scene) return;
+      const here = (fn) => { if (room) state.roomScenes[room] = fn; else { state.scene = fn; state.roomScenes = {}; } };
+      if (scene.closeOut) {
+        const t = closeOutTargets(room);
+        for (const id of t.lights) writeLight(id, { on: false });
+        for (const id of t.acs) writeAC(id, { on: false });
+        if (room) { state.scene = null; delete state.roomScenes[room]; } else { state.scene = null; state.roomScenes = {}; }
+        emit({ type: 'bulk', scene: sceneId });
+        // the TV systems are switched off by whoever drives them (the panel, through av.js)
+        store.onCloseOut?.(t.systems.filter((id) => state.systems[id]?.on !== false), room);
+        return;
+      }
       // An on/off scene ("Living room") a second time turns its lamps (and ACs) off again.
-      if (scene.toggle && store.sceneActive(sceneId)) {
-        for (const id of sceneTargets(scene)) writeLight(id, { on: false });
-        for (const id of sceneTargets(scene, 'acs')) writeAC(id, { on: false });
-        if (state.scene === sceneId) state.scene = null;
+      if (scene.toggle && store.sceneActive(sceneId, room)) {
+        for (const id of sceneTargets(scene, 'lights', room)) writeLight(id, { on: false });
+        for (const id of sceneTargets(scene, 'acs', room)) writeAC(id, { on: false });
+        if (room) { if (state.roomScenes[room] === sceneId) delete state.roomScenes[room]; } else if (state.scene === sceneId) state.scene = null;
         emit({ type: 'bulk' });
         return;
       }
-      for (const id of Object.keys(state.lights)) {
-        if (lightCfg.get(id).dumb) continue;
+      const following = [];
+      for (const id of Object.keys(state.lights).filter(inRoom(room, 'lights'))) {
+        const cfg = lightCfg.get(id);
+        if (cfg.dumb) continue;
+        // house3d: a light that can follow the TV picture (an LED strip mirroring it): a TV scene ("followTv",
+        // Movie) switches it on and to following; any other scene leaves it to the picture while its TV is on,
+        // and treats it like the room's other lights while the TV is off.
+        if (cfg.follow) {
+          if (scene.followTv) { following.push(cfg); writeLight(id, { on: true }); continue; }
+          if (tvOnFor(cfg)) continue;
+        }
         const patch = { ...(bulk(lightCfg.get(id)) ? scene.lights['*'] || {} : {}), ...(scene.lights[id] || {}) };
         // A scene that sets a white temperature should not be overridden by a stale colour.
         if (!('color' in patch) && 'temp' in patch) patch.color = null;
         writeLight(id, patch);
       }
-      for (const id of Object.keys(state.acs)) {
+      for (const id of Object.keys(state.acs).filter(inRoom(room, 'acs'))) {
         const patch = { ...(acCfg.get(id).critical ? {} : scene.acs['*'] || {}), ...(scene.acs[id] || {}) };
         if (Object.keys(patch).length) writeAC(id, patch);
       }
-      state.scene = sceneId;
+      if (room) state.scene = null;
+      here(sceneId);
       emit({ type: 'bulk', scene: sceneId });
+      if (following.length) store.onFollow?.(following);
     },
 
+    /** house3d: what av.js found each TV system doing: { system id: { on, source } }. */
+    setSystems(next) {
+      if (JSON.stringify(next) === JSON.stringify(state.systems)) return;
+      state.systems = next;
+      emit({ type: 'bulk', remote: true, adopted: true });
+    },
+    /** house3d: called with (system ids, room) when Close out wants TV systems off. */
+    onCloseOut: null,
+    /** house3d: called with the light configs a TV scene sets to follow the picture (their `follow` switch goes on). */
+    onFollow: null,
+
     /** Reports the state again, for a view that has only just started. */
-    share() { post('state', { lights: state.lights, acs: state.acs, scene: state.scene }); },
+    share() { post('state', { lights: state.lights, acs: state.acs, scene: state.scene, roomScenes: state.roomScenes }); },
 
     // The state of another view of this home (see emit). Nothing goes to the devices:
     // the view where the change was made has already sent it.
@@ -321,6 +400,8 @@ export function createStore(config) {
       for (const [id, s] of Object.entries(other.acs || {})) any = writeAC(id, s, { remote: true }) || any;
       const scene = other.scene ?? null;
       if (scene !== state.scene) { state.scene = scene; any = true; }
+      const rs = other.roomScenes || {};
+      if (JSON.stringify(rs) !== JSON.stringify(state.roomScenes)) { state.roomScenes = { ...rs }; any = true; }
       if (any) emit({ type: 'bulk', remote: true, adopted: true, source: other.source || null });
     },
 
