@@ -825,20 +825,24 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
       return;
     }
     if (fingers.size > 2) return;
-    drag = { x: ev.clientX, y: ev.clientY, az: rig.goal.az, el: rig.goal.el, moved: false };
+    // house3d: a finger wobbles a few pixels while held still, so touch needs more travel than a mouse
+    // before the press becomes a turn of the view (and stops being a hold)
+    drag = { x: ev.clientX, y: ev.clientY, az: rig.goal.az, el: rig.goal.el, moved: false,
+      slop: ev.pointerType === 'mouse' ? 5 : 16, at: performance.now() };
     // house3d: pressing and holding a lamp or a device opens its controls instead of switching it
     const under = onHold ? pick(ev, { zones: true }) : null; // house3d: a group's zone too
     const many = onAmbiguous ? candidates(ev) : [];
     if ((under && under.kind !== 'room') || many.length > 1) {
       const d = drag;
       const at = { x: ev.clientX, y: ev.clientY };
-      d.hold = setTimeout(() => {
-        if (drag !== d || d.moved) return;
+      d.doHold = () => {
+        if (d.held || d.moved) return;
         d.held = true;
         if (many.length > 1) onAmbiguous(many, at, 'hold');
         else { unitOf(under)?.bump?.(); onHold(under); }
         wake();
-      }, 450);
+      };
+      d.hold = setTimeout(() => { if (drag === d) d.doHold(); }, 450);
     }
   });
   listen('pointermove', (ev) => {
@@ -848,9 +852,13 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
       return;
     }
     if (drag) {
+      if (drag.held) return; // the hold opened something: the rest of this press doesn't turn the view
+      if (!drag.moved && Math.hypot(ev.clientX - drag.x, ev.clientY - drag.y) > drag.slop) {
+        drag.moved = true; clearTimeout(drag.hold); setHover(null); canvas.style.cursor = 'grabbing';
+        drag.x = ev.clientX; drag.y = ev.clientY; // turn from here, so the view doesn't jump by the slop
+      }
       const dx = ev.clientX - drag.x;
       const dy = ev.clientY - drag.y;
-      if (!drag.moved && Math.hypot(dx, dy) > 5) { drag.moved = true; clearTimeout(drag.hold); setHover(null); canvas.style.cursor = 'grabbing'; }
       if (drag.moved) {
         rig.goal.az = drag.az - dx * 0.35;
         rig.goal.el = clamp(drag.el + dy * 0.3, EL_MIN, EL_MAX);
@@ -870,6 +878,9 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
       return;
     }
     if (!drag) return;
+    // house3d: a busy frame can deliver the release before the hold timer runs: a press held long
+    // enough without moving is still a hold
+    if (drag.doHold && !drag.moved && !drag.held && performance.now() - drag.at >= 450) drag.doHold();
     const wasDrag = drag.moved || drag.held; // a hold already did its thing
     clearTimeout(drag.hold);
     drag = null;
@@ -1044,6 +1055,8 @@ export function createWorld(canvas, config, store, { onHover, onPick, onHold = n
     lights,
     acs,
     zoneMeshes, // house3d: for inspecting the group zones from the console
+    get viewAngle() { return { az: rig.goal.az, el: rig.goal.el }; }, // house3d: read by the touch tests
+    camera, // house3d: the touch tests find a lamp on screen with it
 
     setInsets(top, bottom) { topInset = top; bottomInset = bottom; resize(); },
     resize,

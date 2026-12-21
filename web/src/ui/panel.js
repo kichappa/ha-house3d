@@ -309,14 +309,17 @@ export function createPanel(root, config, store, { onFocus, onMenu }) {
     el.addEventListener('pointermove', (ev) => {
       if (!gesture) return;
       const dx = ev.clientX - gesture.x;
-      if (Math.hypot(dx, ev.clientY - gesture.y) > 8) { clearTimeout(gesture.hold); gesture.far = true; }
+      // house3d: a held finger wobbles, so touch gets more room than a mouse before the hold is lost
+      const touch = ev.pointerType !== 'mouse';
+      if (Math.hypot(dx, ev.clientY - gesture.y) > (touch ? 16 : 8)) { clearTimeout(gesture.hold); gesture.far = true; }
       // A mostly vertical move is the list being scrolled, not a dim.
-      if (!gesture.moved && dimmable && Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(ev.clientY - gesture.y)) {
+      if (!gesture.moved && dimmable && Math.abs(dx) > (touch ? 14 : 6) && Math.abs(dx) > Math.abs(ev.clientY - gesture.y)) {
         gesture.moved = true;
+        gesture.x = ev.clientX - Math.sign(dx) * 6; // dim from here, without a jump by the slop
         el.classList.add('dragging');
       }
       if (gesture.moved) {
-        const b = clamp(gesture.start + dx / el.clientWidth, 0, 1);
+        const b = clamp(gesture.start + (ev.clientX - gesture.x) / el.clientWidth, 0, 1);
         const step = Math.round(b * 20);
         if (step !== gesture.step) { if (gesture.step !== null) haptic('tick'); gesture.step = step; }
         store.setLight(cfg.id, b < 0.04 ? { on: false } : { on: true, brightness: b });
