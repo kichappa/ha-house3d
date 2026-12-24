@@ -120,7 +120,7 @@ export async function bootScan(root) {
       status.textContent = 'Queued. The PC worker picks it up and builds a proposal; it appears below.';
       refreshJobs();
     } catch (e) {
-      status.textContent = `⚠ ${e.message || e}`;
+      status.replaceChildren(icon('warn', 14, 2.2), ` ${e.message || e}`);
     }
     busy = false; render();
   }
@@ -142,7 +142,7 @@ export async function bootScan(root) {
 
   root.replaceChildren(h('div.scan',
     h('header.scan-bar',
-      h('button.btn', { onclick: back }, '← Dashboard'),
+      h('button.btn', { onclick: back }, icon('arrowLeft', 15, 2.2), 'Dashboard'),
       h('h1', icon('camera', 18), 'Scan a room')),
     hass ? null : h('p.note.bad', 'Open this page from the House 3D dashboard in Home Assistant to upload.'),
     h('section.block',

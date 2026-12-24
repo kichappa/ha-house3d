@@ -325,7 +325,7 @@ export function createAvUi(ctx) {
       draft.links = draft.links.filter((l) => l.from !== armed && !(l.to === to && l.port === port));
       draft.links.push({ from: armed, to, port });
       haptic('medium');
-      info(`${byId().get(armed).name} → ${byId().get(to).name} HDMI ${port}`);
+      info(`${byId().get(armed).name} plugged into ${byId().get(to).name} HDMI ${port}`);
       armed = null;
       changed();
     }
@@ -514,7 +514,7 @@ export function createAvUi(ctx) {
       const devs = byId();
       list.replaceChildren(...draft.devices.map((d) => {
         const out = draft.links.find((l) => l.from === d.id);
-        const where = out ? `→ ${devs.get(out.to)?.name} HDMI ${out.port}` : d.kind === 'display' ? 'the screen' : 'not plugged in';
+        const where = out ? `into ${devs.get(out.to)?.name} HDMI ${out.port}` : d.kind === 'display' ? 'the screen' : 'not plugged in';
         const row = h(`button.av-row${open === d.id ? '.open' : ''}`, { onclick: () => { open = open === d.id ? null : d.id; render(); } },
           h('span.av-dev-icon', icon(AV_KINDS[d.kind]?.icon || 'cable', 16)),
           h('span.av-row-text', h('b', d.name), h('small', `${AV_KINDS[d.kind]?.name} · ${where}`)),

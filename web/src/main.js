@@ -20,9 +20,9 @@ import { watchLivePixels } from './livepixels.js';
 import { watchSystems } from './av.js'; // house3d: TV systems
 
 const DEMO_PLANS = [
-  { id: 'home', name: 'Demo Â· Apartment' },
-  { id: 'studio', name: 'Demo Â· Studio' },
-  { id: 'house', name: 'Demo Â· House on two floors' },
+  { id: 'home', name: 'Demo · Apartment' },
+  { id: 'studio', name: 'Demo · Studio' },
+  { id: 'house', name: 'Demo · House on two floors' },
 ];
 const STAGE_INSETS = [62, 50]; // header above, panel overlap below
 
@@ -98,8 +98,8 @@ async function boot() {
         const { on, ok } = toggleKiosk();
         panel.setKioskIcon(on);
         // house3d: only the failure is an error (red); on / off is news
-        panel.toast(!ok ? 'Could not find Home Assistantâ€™s bars here (open it from the House 3D dashboard)'
-          : on ? 'Full screen on this device Â· tap again to leave' : 'Full screen off', null, ok ? 'info' : null);
+        panel.toast(!ok ? 'Could not find Home Assistant’s bars here (open it from the House 3D dashboard)'
+          : on ? 'Full screen on this device · tap again to leave' : 'Full screen off', null, ok ? 'info' : null);
       }
       else if (reason === 'layout') panel.openSheet({ kind: 'display' }); // layout, graphics, refresh
       else openEditor(); // house3d: the menu button opens the plan editor
@@ -141,7 +141,7 @@ async function boot() {
             const src = cfg.poweredBy && store.lightCfg.get(cfg.poweredBy);
             if (src) world.highlight(src.id);
             panel.toast(src ? `${cfg.name} is powered by ${src.name}${isLinked(src) ? '' : ' (a plain switch)'}`
-              : `${cfg.name}: no switch or outlet set for it yet (editor â†’ Powered by)`, null, 'info'); // house3d: not an error
+              : `${cfg.name}: no switch or outlet set for it yet (set it in the editor, under Powered by)`, null, 'info'); // house3d: not an error
             return;
           }
           if (cfg.plate && !isLinked(cfg)) {
@@ -351,23 +351,23 @@ async function boot() {
     }
     if (isNative) {
       items.push('-',
-        { label: 'Edit homeâ€¦', action: () => post('openEditor') },
-        { label: 'AI accessâ€¦', action: () => post('openAgent') },
-        { label: 'Load floor planâ€¦', action: () => post('loadPlan') },
+        { label: 'Edit home…', action: () => post('openEditor') },
+        { label: 'AI access…', action: () => post('openAgent') },
+        { label: 'Load floor plan…', action: () => post('loadPlan') },
         { label: 'Reveal plan file', action: () => post('revealPlan') },
         '-',
         {
-          label: openAtLogin === 'needsApproval' ? 'Open at login â€” allow in Settingsâ€¦' : 'Open at login',
+          label: openAtLogin === 'needsApproval' ? 'Open at login — allow in Settings…' : 'Open at login',
           icon: openAtLogin === 'on' ? icon('check', 16, 2.4) : null,
           action: () => post('setOpenAtLogin', { on: openAtLogin !== 'on' }),
         },
-        { label: 'Settingsâ€¦', action: () => post('openSettings') },
+        { label: 'Settings…', action: () => post('openSettings') },
         { label: 'Quit House Control', action: () => post('quit') });
     }
     openMenu(panel.anchorMenu, anchor, items);
   }
 
-  // âŒ˜, opens the Mac's Settings window, as in every Mac app (the panel has no menu bar of its own).
+  // ⌘, opens the Mac's Settings window, as in every Mac app (the panel has no menu bar of its own).
   if (isNative && !isPhone) {
     window.addEventListener('keydown', (ev) => {
       if (ev.metaKey && ev.key === ',') { ev.preventDefault(); post('openSettings'); }

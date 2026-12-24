@@ -2,7 +2,7 @@
 // what the assistant may do, and watch what it does. The native shell owns the link
 // (AgentController.swift) and sends its status here; in a plain browser a stand-in
 // plays the same states so the page can be worked on with `vite dev`.
-import { h } from '../ui/dom.js';
+import { h, menuPath } from '../ui/dom.js';
 import { icon } from '../ui/icons.js';
 import { isNative, post, incoming } from '../bridge.js';
 import './console.css';
@@ -155,14 +155,14 @@ export function bootConsole(root) {
       ];
     } else if (tab === 'claude') {
       body = [
-        steps(h('span', 'In Claude open ', h('b', 'Settings → Connectors → Add custom connector'), '.'),
+        steps(h('span', 'In Claude open ', menuPath('Settings', 'Connectors', 'Add custom connector'), '.'),
           h('span', 'Name it ', h('b', 'House Control'), ' and paste this address:')),
         codeBlock(mcp),
         steps(3, h('span', 'In a chat, turn it on from the tools menu and ask away — or attach photos: ', h('em', '“here is my living room, rebuild it in 3D”'), '.')),
       ];
     } else if (tab === 'chatgpt') {
       body = [
-        steps(h('span', 'In ChatGPT open ', h('b', 'Settings → Apps & Connectors → Advanced'), ' and turn on ', h('b', 'Developer mode'), '.'),
+        steps(h('span', 'In ChatGPT open ', menuPath('Settings', 'Apps & Connectors', 'Advanced'), ' and turn on ', h('b', 'Developer mode'), '.'),
           h('span', h('b', 'Create'), ' a connector named ', h('b', 'House Control'), ' with this MCP address and no authentication:')),
         codeBlock(mcp),
         steps(3, h('span', 'In a chat choose Developer mode, add House Control, and talk to your home.')),

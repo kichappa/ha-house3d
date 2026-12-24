@@ -1344,3 +1344,7 @@ select.open { border-color: rgba(120, 175, 255, 0.7); }
 .arr-seg button { height: 24px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .arr-seg button.on { background: #2f7cf6; color: #fff; }
 .card.arranging .tile { animation: none; }
+
+/* house3d: menu paths in instructions ("Settings > Connectors"), chevron icons between the steps */
+.menu-path { white-space: nowrap; }
+.menu-path .icon { display: inline-block; vertical-align: -1px; margin: 0 3px; opacity: 0.7; }

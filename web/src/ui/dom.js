@@ -24,6 +24,10 @@ export function h(spec, props, ...children) {
   return el;
 }
 
+/** house3d: a menu path ("Settings, Connectors, Add") in bold with chevron icons between the steps,
+ *  instead of a → or › character, which many fonts draw from a fallback font. */
+export const menuPath = (...steps) => h('b.menu-path', steps.map((s, i) => (i ? [icon('next', 12, 2.4), s] : s)));
+
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 
 // Horizontal slider with a gradient fill that reveals under a chunky thumb.

@@ -1,7 +1,7 @@
 // The editor's "Connections": the smart home platforms House Control can link the plan's
 // lamps and ACs to (Smart Life, Home Assistant, Philips Hue, Apple Home), the screens that
 // connect each one, and the pickers that link a lamp or an AC to one of their devices.
-import { h } from '../ui/dom.js';
+import { h, menuPath } from '../ui/dom.js';
 import { icon } from '../ui/icons.js';
 import { isNative, call, canCommand } from '../bridge.js';
 
@@ -198,7 +198,7 @@ export function createConnections({ rerender, toast, usedBy, onOpen }) {
         h('label.field', h('span', 'Address'), url),
         h('label.field', h('span', 'Access token'), token),
         h('ol.steps',
-          h('li', 'In Home Assistant, open your profile (your name at the bottom left) → Security.'),
+          h('li', 'In Home Assistant, open your profile (your name at the bottom left), then ', h('b', 'Security'), '.'),
           h('li', 'Under “Long-lived access tokens” press Create token, name it “House Control”, copy it here.')),
         button,
         ha.error ? h('p.note.bad', ha.error) : null,
@@ -271,7 +271,7 @@ export function createConnections({ rerender, toast, usedBy, onOpen }) {
           : found.length ? found.map((b) => h('div.device',
             h('span.dot.on'), h('div', h('b', b.name), h('span', [b.host, b.bridgeId].filter(Boolean).join(' · '))),
             h('button.btn.primary', { onclick: () => pairHue(b), disabled: !isNative }, 'Pair')))
-            : h('p.note', 'No bridge found by itself. Type its address below (the Hue app shows it under Settings → My Hue system).'),
+            : h('p.note', 'No bridge found by itself. Type its address below (the Hue app shows it under ', menuPath('Settings', 'My Hue system'), ').'),
         state.scanning.hue ? null : h('button.btn.link', { onclick: () => scan('hue') }, icon('radar', 13), 'Look again')),
       section('Or by address',
         h('label.field', h('span', 'Bridge address'), host),
@@ -294,8 +294,8 @@ export function createConnections({ rerender, toast, usedBy, onOpen }) {
     }
     nodes.push(section(info.connected ? 'How it works' : 'Set it up on your iPhone',
       h('ol.steps',
-        h('li', 'Pair your iPhone with this Mac: right-click the menu bar icon → Pair Phone….'),
-        h('li', 'On the iPhone: House Control → Settings → Apple Home → Connect, and allow access to your Home data.'),
+        h('li', 'Pair your iPhone with this Mac: right-click the menu bar icon, then ', h('b', 'Pair Phone…'), '.'),
+        h('li', 'On the iPhone: ', menuPath('House Control', 'Settings', 'Apple Home', 'Connect'), ', and allow access to your Home data.'),
         h('li', 'Its lamps, air conditioners and thermometers appear here. Link them like any other device.')),
       h('p.note', 'Apple lets only iPhone, iPad and App Store apps use HomeKit, so the iPhone app switches these devices. On the Mac they show what you set, but stay simulated.')));
     return nodes;
