@@ -81,7 +81,7 @@ Run both commands again after updating: HA caches `/local` for 31 days, so each 
 Then open House 3D and press the sliders button for the editor. Draw your rooms, add lamps and
 devices, link each to an entity ("Real device"), and press **Save & apply**.
 
-- **Plan format:** [docs/plan-format.md](docs/plan-format.md). The demo home, [`web/public/plans/demo.json`](web/public/plans/demo.json), is a full example, and `tools/check_plan.py` checks a plan for furniture in walls, overlaps and blocked doors.
+- **Plan format:** [docs/plan-format.md](docs/plan-format.md). The demo home, [`web/public/plans/demo.json`](web/public/plans/demo.json), is a full example. The plan selector also includes the approximate three-bedroom, two-bathroom [142-layout model](web/public/plans/142-apartment.json), based on the supplied drawing. `tools/check_plan.py` checks a plan for furniture in walls, overlaps and blocked doors.
 - **Develop:** `cd web && npm ci && npm run dev`. The demo runs with `npm run dev:demo`, and `npm run build:demo` builds the static site in `dist-demo/`.
 
 ## Photos → plan
